@@ -26,6 +26,26 @@ type ActiveView = 'ONBOARDING' | 'DIFFICULTY' | 'GPA_ROADMAP';
 
 const STORAGE_PREFIX = 'hcmut_gpa_ai_v1';
 
+const parseOverridesSafe = (raw: string | null): Record<string, number> => {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const parseGradesSafe = (raw: string | null): StudentCourseRecord[] => {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
 export const App: React.FC = () => {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     return localStorage.getItem(`${STORAGE_PREFIX}_dark`) === 'true';
@@ -51,23 +71,13 @@ export const App: React.FC = () => {
   const profileKey = `${STORAGE_PREFIX}_${majorCode}_${cohort}`;
   const hydratedProfileRef = useRef<string>(profileKey);
 
-  const [difficultyOverrides, setDifficultyOverrides] = useState<Record<string, number>>(() => {
-    try {
-      const raw = localStorage.getItem(`${profileKey}_overrides`);
-      return raw ? JSON.parse(raw) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [difficultyOverrides, setDifficultyOverrides] = useState<Record<string, number>>(() =>
+    parseOverridesSafe(localStorage.getItem(`${profileKey}_overrides`))
+  );
 
-  const [completedCourses, setCompletedCourses] = useState<StudentCourseRecord[]>(() => {
-    try {
-      const raw = localStorage.getItem(`${profileKey}_grades`);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [completedCourses, setCompletedCourses] = useState<StudentCourseRecord[]>(() =>
+    parseGradesSafe(localStorage.getItem(`${profileKey}_grades`))
+  );
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -93,18 +103,8 @@ export const App: React.FC = () => {
     localStorage.setItem(`${STORAGE_PREFIX}_cohort`, cohort);
     const key = `${STORAGE_PREFIX}_${majorCode}_${cohort}`;
     hydratedProfileRef.current = key;
-    try {
-      const savedOverrides = localStorage.getItem(`${key}_overrides`);
-      setDifficultyOverrides(savedOverrides ? JSON.parse(savedOverrides) : {});
-    } catch {
-      setDifficultyOverrides({});
-    }
-    try {
-      const savedGrades = localStorage.getItem(`${key}_grades`);
-      setCompletedCourses(savedGrades ? JSON.parse(savedGrades) : []);
-    } catch {
-      setCompletedCourses([]);
-    }
+    setDifficultyOverrides(parseOverridesSafe(localStorage.getItem(`${key}_overrides`)));
+    setCompletedCourses(parseGradesSafe(localStorage.getItem(`${key}_grades`)));
   }, [majorCode, cohort]);
 
   // Persist overrides & completedCourses only after hydrated for the active profileKey

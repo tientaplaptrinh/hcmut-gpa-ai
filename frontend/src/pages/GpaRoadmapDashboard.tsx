@@ -634,7 +634,7 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
                                 ) : null}
                                 {c.retake_count > 0 && (
                                   <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                                    Học cải thiện — Giữ điểm cao nhất ({c.retake_history.map((h) => h.letter_grade).join('→')})
+                                    Học cải thiện — Giữ điểm cao nhất ({(c.retake_history || []).map((h) => h.letter_grade).join('→')})
                                   </span>
                                 )}
                                 {c.requires_min_c && !c.passed && c.status !== 'WITHDRAWN' && c.status !== 'IN_PROGRESS' && (
