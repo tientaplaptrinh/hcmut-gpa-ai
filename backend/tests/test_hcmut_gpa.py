@@ -123,3 +123,20 @@ def test_honors_standing_tiers():
     assert classify_honors(2.49) == "Trung bình"
     assert classify_honors(2.00) == "Trung bình"
     assert classify_honors(1.95) == "Yếu / Cần cải thiện"
+
+
+def test_surplus_failed_elective_excluded_and_graduation_audit():
+    records = [
+        StudentCourseRecord(course_code="EE3001", course_name="Elec 1", credits=3, score_10=8.8, is_elective=True),
+        StudentCourseRecord(course_code="EE3002", course_name="Elec 2", credits=3, score_10=8.8, is_elective=True),
+        StudentCourseRecord(course_code="EE3003", course_name="Elec 3", credits=3, score_10=8.8, is_elective=True),
+        StudentCourseRecord(course_code="EE3004", course_name="Elec Failed", credits=3, score_10=2.0, is_elective=True),
+        StudentCourseRecord(course_code="PE1003", course_name="Giáo dục thể chất 1", credits=1, score_10=8.0),
+        StudentCourseRecord(course_code="MI1003", course_name="Giáo dục quốc phòng", credits=0, letter_grade="DT"),
+    ]
+    summary = calculate_gpa_summary(records, required_elective_credits=9, total_curriculum_gpa_credits=128)
+    assert summary.gpa_4 == 4.0
+    assert "EE3004" in summary.excluded_extra_elective_codes
+    assert summary.graduation_audit is not None
+    assert summary.graduation_audit.pe_completed_count == 1
+    assert summary.graduation_audit.gdqp_completed is True

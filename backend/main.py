@@ -13,6 +13,8 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.contracts import (
+    CourseStudyAdviceRequest,
+    CourseStudyAdviceResponse,
     CurriculumSchema,
     DifficultyDashboardResponse,
     DifficultyRequest,
@@ -24,7 +26,7 @@ from backend.contracts import (
     TranscriptParseResponse,
     TranscriptParseTextRequest,
 )
-from backend.difficulty_model import build_difficulty_dashboard
+from backend.difficulty_model import build_difficulty_dashboard, generate_course_study_advice
 from backend.hcmut_gpa import calculate_gpa_summary
 from backend.roadmap_optimizer import optimize_study_roadmap
 from backend.transcript_parser import (
@@ -345,6 +347,18 @@ def post_difficulty_predict(req: DifficultyRequest) -> DifficultyDashboardRespon
     return build_difficulty_dashboard(curr, req.user_difficulty_overrides)
 
 
+@app.post("/api/difficulty/advice", response_model=CourseStudyAdviceResponse)
+def post_course_study_advice(req: CourseStudyAdviceRequest) -> CourseStudyAdviceResponse:
+    curr = load_curriculum(req.major_code, req.cohort)
+    advice = generate_course_study_advice(curr, req.course_code, req.target_letter_grade)
+    if advice is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Không tìm thấy học phần '{req.course_code}' trong CTĐT {req.major_code} ({req.cohort}).",
+        )
+    return advice
+
+
 @app.post("/api/gpa/calculate", response_model=GpaSummaryResponse)
 def post_gpa_calculate(req: GpaCalculationRequest) -> GpaSummaryResponse:
     curr: Optional[CurriculumSchema] = None
@@ -387,7 +401,10 @@ async def post_parse_transcript_file(
             curr = load_curriculum(major_code, cohort or "K2025")
         except HTTPException:
             curr = None
-    return parse_transcript_file(file.filename or "transcript.csv", content, curriculum=curr)
+    try:
+        return parse_transcript_file(file.filename or "transcript.csv", content, curriculum=curr)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/transcript/template-csv")

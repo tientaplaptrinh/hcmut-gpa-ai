@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   GraduationCap,
   Moon,
@@ -49,6 +49,7 @@ export const App: React.FC = () => {
   const [loadingCurr, setLoadingCurr] = useState<boolean>(false);
 
   const profileKey = `${STORAGE_PREFIX}_${majorCode}_${cohort}`;
+  const hydratedProfileRef = useRef<string>(profileKey);
 
   const [difficultyOverrides, setDifficultyOverrides] = useState<Record<string, number>>(() => {
     try {
@@ -86,11 +87,12 @@ export const App: React.FC = () => {
       .catch((err) => console.error('Failed to load majors:', err));
   }, []);
 
-  // Reload scoped localStorage when (majorCode, cohort) changes
+  // Reload scoped localStorage cleanly when (majorCode, cohort) changes without overwriting new profile
   useEffect(() => {
     localStorage.setItem(`${STORAGE_PREFIX}_major`, majorCode);
     localStorage.setItem(`${STORAGE_PREFIX}_cohort`, cohort);
     const key = `${STORAGE_PREFIX}_${majorCode}_${cohort}`;
+    hydratedProfileRef.current = key;
     try {
       const savedOverrides = localStorage.getItem(`${key}_overrides`);
       setDifficultyOverrides(savedOverrides ? JSON.parse(savedOverrides) : {});
@@ -105,14 +107,25 @@ export const App: React.FC = () => {
     }
   }, [majorCode, cohort]);
 
-  // Persist overrides & completedCourses
+  // Persist overrides & completedCourses only after hydrated for the active profileKey
   useEffect(() => {
+    if (hydratedProfileRef.current !== profileKey) return;
     localStorage.setItem(`${profileKey}_overrides`, JSON.stringify(difficultyOverrides));
   }, [profileKey, difficultyOverrides]);
 
   useEffect(() => {
+    if (hydratedProfileRef.current !== profileKey) return;
     localStorage.setItem(`${profileKey}_grades`, JSON.stringify(completedCourses));
   }, [profileKey, completedCourses]);
+
+  const currentMajorInfo = useMemo(
+    () => majors.find((m) => m.major_code === majorCode),
+    [majors, majorCode]
+  );
+  const availableCohorts =
+    currentMajorInfo?.available_cohorts && currentMajorInfo.available_cohorts.length > 0
+      ? [...currentMajorInfo.available_cohorts].sort().reverse()
+      : ['K2026', 'K2025', 'K2024', 'K2023', 'K2022', 'K2021'];
 
   // Fetch curriculum whenever majorCode or cohort changes
   useEffect(() => {
@@ -221,14 +234,14 @@ export const App: React.FC = () => {
           )}
 
           {/* Right Quick Switchers & Dark Mode */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 print:hidden">
             {activeView !== 'ONBOARDING' && majors.length > 0 && (
-              <div className="hidden xl:flex items-center gap-1.5">
+              <div className="hidden lg:flex items-center gap-1.5">
                 <select
                   aria-label="Đổi nhanh ngành học"
                   value={majorCode}
                   onChange={(e) => setMajorCode(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  className="max-w-48 xl:max-w-60 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 truncate"
                 >
                   {majors.map((m) => (
                     <option key={m.major_code} value={m.major_code}>
@@ -243,22 +256,25 @@ export const App: React.FC = () => {
                   onChange={(e) => setCohort(e.target.value)}
                   className="px-2 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                 >
-                  {['K2026', 'K2025', 'K2024', 'K2023', 'K2022', 'K2021'].map((c) => (
+                  {availableCohorts.map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
                   ))}
                 </select>
-
-                <button
-                  type="button"
-                  title="Đổi Ngành / Khóa"
-                  onClick={() => setActiveView('ONBOARDING')}
-                  className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <Settings2 className="w-4 h-4" />
-                </button>
               </div>
+            )}
+
+            {activeView !== 'ONBOARDING' && (
+              <button
+                type="button"
+                title="Đổi Ngành / Khóa"
+                aria-label="Đổi Ngành / Khóa"
+                onClick={() => setActiveView('ONBOARDING')}
+                className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                <Settings2 className="w-4 h-4" />
+              </button>
             )}
 
             <button

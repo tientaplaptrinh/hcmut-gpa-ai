@@ -8,6 +8,8 @@ import {
   Award,
   Layers,
   Lock,
+  Download,
+  FolderUp,
 } from 'lucide-react';
 import {
   calculateLiveGpa,
@@ -24,6 +26,9 @@ import type {
 import { ImportTranscriptModal } from '../components/ImportTranscriptModal';
 import { WhatIfRetakeControls } from '../components/WhatIfRetakeControls';
 import { RoadmapComparisonPanel } from '../components/RoadmapComparisonPanel';
+import { NumericDraftInput } from '../components/NumericDraftInput';
+import { GraduationAuditCard } from '../components/GraduationAuditCard';
+import { exportProfileBackupJson } from '../utils/exportRoadmap';
 
 interface GpaRoadmapDashboardProps {
   curriculum: CurriculumSchema | null;
@@ -32,7 +37,25 @@ interface GpaRoadmapDashboardProps {
   difficultyOverrides: Record<string, number>;
 }
 
-const LETTER_OPTIONS = ['A+', 'A', 'B+', 'B', 'C+', 'C', 'D+', 'D', 'F', 'MT', 'DT', 'VT'];
+const LETTER_OPTIONS = [
+  'A+',
+  'A',
+  'B+',
+  'B',
+  'C+',
+  'C',
+  'D+',
+  'D',
+  'F',
+  'MT',
+  'BL',
+  'DT',
+  'VT',
+  'CT',
+  'KD',
+  'RT',
+  'CH',
+];
 
 export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
   curriculum,
@@ -48,11 +71,27 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
   // Roadmap Optimizer Studio state
   const [targetGpa, setTargetGpa] = useState<number>(3.6);
   const [maxRetakeCourses, setMaxRetakeCourses] = useState<number>(3);
+  const [maxCreditsPerSemester, setMaxCreditsPerSemester] = useState<number>(18);
+  const [tuitionPerCreditVnd, setTuitionPerCreditVnd] = useState<number>(980000);
   const [preferenceMode, setPreferenceMode] = useState<PreferenceMode>('BALANCED');
   const [pinnedRetakes, setPinnedRetakes] = useState<string[]>([]);
   const [excludedRetakes, setExcludedRetakes] = useState<string[]>([]);
   const [roadmapResult, setRoadmapResult] = useState<RoadmapOptimizationResponse | null>(null);
+  const [optimizationRunId, setOptimizationRunId] = useState<number>(0);
   const [optimizing, setOptimizing] = useState(false);
+
+  // Reset roadmap & what-if pins cleanly when user switches major/cohort
+  useEffect(() => {
+    setRoadmapResult(null);
+    setPinnedRetakes([]);
+    setExcludedRetakes([]);
+    setSelectedAddCode('');
+    if (curriculum?.program_type?.includes('Tiên tiến')) {
+      setTuitionPerCreditVnd(2600000);
+    } else {
+      setTuitionPerCreditVnd(980000);
+    }
+  }, [curriculum?.major_code, curriculum?.cohort, curriculum?.program_type]);
 
   // Live GPA calculation whenever completedCourses or curriculum changes
   useEffect(() => {
@@ -73,7 +112,8 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
     customExcluded = excludedRetakes,
     customMaxRetakes = maxRetakeCourses,
     customMode = preferenceMode,
-    customTarget = targetGpa
+    customTarget = targetGpa,
+    isWhatIfUpdate = false
   ) => {
     if (!curriculum) return;
     setOptimizing(true);
@@ -84,12 +124,17 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
         completed_courses: completedCourses,
         target_gpa: customTarget,
         max_retake_courses: customMaxRetakes,
+        max_credits_per_semester: maxCreditsPerSemester,
+        tuition_per_credit_vnd: tuitionPerCreditVnd,
         preference_mode: customMode,
         pinned_retakes: customPinned,
         excluded_retakes: customExcluded,
         user_difficulty_overrides: difficultyOverrides,
       });
       setRoadmapResult(res);
+      if (!isWhatIfUpdate) {
+        setOptimizationRunId((n) => n + 1);
+      }
     } catch (err) {
       console.error('Roadmap optimization error:', err);
     } finally {
@@ -125,14 +170,14 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
     setRoadmapResult(null);
   };
 
-  const handleScore10Change = (code: string, valStr: string) => {
-    const num = parseFloat(valStr);
+  const handleScore10Change = (code: string, num: number) => {
+    const clamped = Math.max(0, Math.min(10, num));
     onChangeCompletedCourses(
       completedCourses.map((c) =>
         c.course_code === code
           ? {
               ...c,
-              score_10: Number.isNaN(num) ? 0 : Math.max(0, Math.min(10, num)),
+              score_10: clamped,
               letter_grade: undefined,
               status: 'NORMAL',
             }
@@ -142,18 +187,23 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
   };
 
   const handleLetterChange = (code: string, letter: string) => {
+    const up = letter.toUpperCase();
     onChangeCompletedCourses(
       completedCourses.map((c) =>
         c.course_code === code
           ? {
               ...c,
               score_10: null,
-              letter_grade: letter,
+              letter_grade: up,
               status:
-                letter === 'MT' || letter === 'DT'
+                up === 'MT' || up === 'DT' || up === 'BL'
                   ? 'EXEMPT_PASS'
-                  : letter === 'VT'
+                  : up === 'VT' || up === 'CT' || up === 'KD'
                   ? 'FAIL_SPECIAL'
+                  : up === 'RT'
+                  ? 'WITHDRAWN'
+                  : up === 'CH'
+                  ? 'IN_PROGRESS'
                   : 'NORMAL',
             }
           : c
@@ -169,15 +219,16 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
     if (!curriculum || !selectedAddCode) return;
     const cItem = curriculum.courses.find((c) => c.course_code === selectedAddCode);
     if (!cItem) return;
+    const isExemptLang = !cItem.counts_for_gpa && cItem.course_code.toUpperCase().startsWith('LA');
     const newRec: StudentCourseRecord = {
       course_code: cItem.course_code,
       course_name: cItem.course_name,
       credits: cItem.credits,
       semester: `HK${cItem.recommended_semester}`,
-      score_10: 8.0,
-      letter_grade: 'B+',
-      gpa_4: 3.5,
-      status: 'NORMAL',
+      score_10: isExemptLang ? null : 8.0,
+      letter_grade: isExemptLang ? 'MT' : 'B+',
+      gpa_4: isExemptLang ? null : 3.5,
+      status: isExemptLang ? 'EXEMPT_PASS' : 'NORMAL',
       counts_for_gpa: cItem.counts_for_gpa,
       is_elective: cItem.is_elective,
       requires_min_c: cItem.requires_min_c,
@@ -189,6 +240,28 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
     };
     onChangeCompletedCourses([...completedCourses, newRec]);
     setSelectedAddCode('');
+  };
+
+  const handleImportBackupJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}'));
+        if (Array.isArray(parsed.completed_courses)) {
+          onChangeCompletedCourses(parsed.completed_courses);
+          if (typeof parsed.target_gpa === 'number') {
+            setTargetGpa(Math.max(1.0, Math.min(4.0, parsed.target_gpa)));
+          }
+          setRoadmapResult(null);
+        }
+      } catch (err) {
+        console.error('Invalid backup JSON:', err);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
   };
 
   const handleTogglePinCourse = (code: string) => {
@@ -216,7 +289,7 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
     }
     setExcludedRetakes(nextEx);
     setPinnedRetakes(nextPins);
-    runOptimization(nextPins, nextEx);
+    runOptimization(nextPins, nextEx, maxRetakeCourses, preferenceMode, targetGpa, true);
   };
 
   const availableToAdd = useMemo(() => {
@@ -226,9 +299,21 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
   }, [curriculum, completedCourses]);
 
   const groupedBySemester = useMemo(() => {
-    const displayList = gpaSummary?.normalized_courses || completedCourses;
+    const normMap = new Map<string, StudentCourseRecord>();
+    (gpaSummary?.normalized_courses || []).forEach((nc) => {
+      normMap.set(nc.course_code.toUpperCase(), nc);
+    });
+    // Always preserve user's latest local score_10 / status from completedCourses to prevent async snap-back
+    const mergedList = completedCourses.map((localRec) => {
+      const serverRec = normMap.get(localRec.course_code.toUpperCase());
+      if (!serverRec) return localRec;
+      return {
+        ...serverRec,
+        score_10: localRec.score_10 !== undefined ? localRec.score_10 : serverRec.score_10,
+      };
+    });
     const groups: Record<string, StudentCourseRecord[]> = {};
-    displayList.forEach((c) => {
+    mergedList.forEach((c) => {
       const sem = c.semester || 'Học kỳ đã tích lũy';
       if (!groups[sem]) groups[sem] = [];
       groups[sem].push(c);
@@ -272,6 +357,30 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
             <Sparkles className="w-4 h-4" />
             Nạp bảng điểm mẫu GPA ~3.20
           </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              exportProfileBackupJson(
+                curriculum.major_code,
+                curriculum.cohort,
+                completedCourses,
+                difficultyOverrides,
+                targetGpa
+              )
+            }
+            title="Lưu file JSON hồ sơ học tập (ẩn danh)"
+            className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Sao lưu
+          </button>
+
+          <label className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
+            <FolderUp className="w-3.5 h-3.5" />
+            Khôi phục
+            <input type="file" accept=".json" onChange={handleImportBackupJson} className="hidden" />
+          </label>
 
           {completedCourses.length > 0 && (
             <button
@@ -337,12 +446,15 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
           <div className="text-lg font-extrabold text-slate-900 dark:text-white mt-1">
             {gpaSummary ? gpaSummary.ceiling_gpa_no_retake.toFixed(2) : '4.00'}{' '}
             <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-              (Cải thiện: 4.00)
+              (Cải thiện: {gpaSummary ? gpaSummary.ceiling_gpa_with_retake.toFixed(2) : '4.00'})
             </span>
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">Không học lại vs. Có học lại</div>
         </div>
       </div>
+
+      {/* HCMUT Graduation Checklist & Academic Standing Audit */}
+      <GraduationAuditCard audit={gpaSummary?.graduation_audit} />
 
       {/* Semester-Grouped Editable Grade Entry Section */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
@@ -452,14 +564,18 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
                             </td>
                             <td className="py-2.5 px-3 text-center font-semibold">{c.credits}</td>
                             <td className="py-2.5 px-4 text-center">
-                              {gradeScaleMode === 'SCALE_10' && c.status !== 'EXEMPT_PASS' ? (
-                                <input
-                                  type="number"
+                              {gradeScaleMode === 'SCALE_10' &&
+                              c.status !== 'EXEMPT_PASS' &&
+                              c.status !== 'WITHDRAWN' &&
+                              c.status !== 'IN_PROGRESS' ? (
+                                <NumericDraftInput
                                   min={0}
                                   max={10}
                                   step={0.1}
+                                  decimals={1}
+                                  aria-label={`Điểm hệ 10 ${c.course_code}`}
                                   value={c.score_10 ?? 0}
-                                  onChange={(e) => handleScore10Change(c.course_code, e.target.value)}
+                                  onCommit={(val) => handleScore10Change(c.course_code, val)}
                                   className="w-20 px-2 py-1 text-center font-bold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                                 />
                               ) : (
@@ -543,6 +659,10 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
         onChangeTargetGpa={setTargetGpa}
         maxRetakeCourses={maxRetakeCourses}
         onChangeMaxRetakes={setMaxRetakeCourses}
+        maxCreditsPerSemester={maxCreditsPerSemester}
+        onChangeMaxCreditsPerSemester={setMaxCreditsPerSemester}
+        tuitionPerCreditVnd={tuitionPerCreditVnd}
+        onChangeTuitionPerCreditVnd={setTuitionPerCreditVnd}
         preferenceMode={preferenceMode}
         onChangePreferenceMode={setPreferenceMode}
         pinnedRetakes={pinnedRetakes}
@@ -558,6 +678,7 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
 
       <RoadmapComparisonPanel
         result={roadmapResult}
+        optimizationRunId={optimizationRunId}
         completedCourses={gpaSummary?.normalized_courses || completedCourses}
         excludedRetakes={excludedRetakes}
         onToggleCourseRetakeWhatIf={handleToggleWhatIfRetake}

@@ -34,6 +34,8 @@ from backend.contracts import (
     RoadmapOptimizationRequest,
     RoadmapOptimizationResponse,
     RoadmapStrategyPlan,
+    SemesterPlan,
+    SemesterPlannedCourse,
     StrategyId,
     StudentCourseRecord,
 )
@@ -79,6 +81,37 @@ class PreparedProblem:
     current_gpa_4: float
 
 
+def _select_remaining_electives_exact(
+    avail_elec: list[CourseDifficultyPrediction],
+    rem_elec_needed: int,
+) -> list[CourseDifficultyPrediction]:
+    """Select remaining electives summing to `rem_elec_needed` (exact when possible) with minimum difficulty."""
+    if rem_elec_needed <= 0 or not avail_elec:
+        return []
+    total_avail = sum(p.credits for p in avail_elec)
+    if total_avail <= rem_elec_needed:
+        return avail_elec
+
+    # DP mapping credit_sum -> (weighted_difficulty_sum, chosen_indices)
+    dp: dict[int, tuple[float, tuple[int, ...]]] = {0: (0.0, ())}
+    for idx, p in enumerate(avail_elec):
+        cred = p.credits
+        cost = p.effective_difficulty_score * cred
+        # Iterate existing reachable sums < rem_elec_needed in descending order
+        for s in sorted((k for k in dp if k < rem_elec_needed), reverse=True):
+            ns = s + cred
+            cur_cost, cur_idxs = dp[s]
+            cand_cost = cur_cost + cost
+            if ns not in dp or cand_cost < dp[ns][0] - 1e-9:
+                dp[ns] = (cand_cost, cur_idxs + (idx,))
+
+    valid_sums = [s for s in dp if s >= rem_elec_needed]
+    if not valid_sums:
+        return avail_elec
+    best_sum = min(valid_sums, key=lambda s: (s - rem_elec_needed, dp[s][0]))
+    return [avail_elec[i] for i in dp[best_sum][1]]
+
+
 def prepare_optimization_problem(
     curriculum: CurriculumSchema,
     completed_courses: list[StudentCourseRecord],
@@ -114,7 +147,7 @@ def prepare_optimization_problem(
         and p.course_code.upper() not in done_codes
     ]
 
-    # Remaining required elective GPA courses (up to curriculum.required_elective_credits)
+    # Remaining required elective GPA courses (exact subset up to curriculum.required_elective_credits)
     done_elec_gpa_credits = sum(c.credits for c in selected_elec if c.counts_for_gpa and c.credits > 0)
     rem_elec_needed = max(0, curriculum.required_elective_credits - done_elec_gpa_credits)
 
@@ -131,12 +164,7 @@ def prepare_optimization_problem(
             ],
             key=lambda p: (p.effective_difficulty_score, p.recommended_semester, p.course_code),
         )
-        acc = 0
-        for p in avail_elec:
-            if acc >= rem_elec_needed:
-                break
-            rem_electives.append(p)
-            acc += p.credits
+        rem_electives = _select_remaining_electives_exact(avail_elec, rem_elec_needed)
 
     remaining_courses = sorted(
         rem_compulsory + rem_electives,
@@ -172,6 +200,8 @@ def _solve_single_milp(
     beta_friction: float,
     pinned_retakes: set[str],
     excluded_retakes: set[str],
+    max_credits_per_semester: int = 18,
+    tuition_per_credit_vnd: int = 980000,
 ) -> RoadmapStrategyPlan:
     """Solve exact one-hot binary MILP for a specific strategy configuration."""
     if prob.total_credits <= 0:
@@ -438,6 +468,12 @@ def _solve_single_milp(
 
         old_letter = c_done.letter_grade or GPA4_TO_LETTER.get(g_old, "F")
         new_letter = GPA4_TO_LETTER[chosen_g]
+        est_tuition = c_done.credits * tuition_per_credit_vnd
+        roi_per_m = (
+            round((gpa_gain * 100.0) / max(0.1, est_tuition / 1_000_000.0), 2)
+            if est_tuition > 0
+            else 0.0
+        )
 
         retake_recs.append(
             RetakeRecommendation(
@@ -455,6 +491,8 @@ def _solve_single_milp(
                 gpa_gain_contribution=gpa_gain,
                 effort_cost=round(eff, 2),
                 roi_score=roi,
+                estimated_retake_tuition_vnd=est_tuition,
+                roi_per_million_vnd=roi_per_m,
                 reason_vi=(
                     f"Độ khó thấp ({d_score:.1f}/10), nâng {old_letter} ({g_old:.1f}) → {new_letter} ({chosen_g:.1f}) "
                     f"cộng trực tiếp +{gpa_gain:.2f} vào GPA toàn khóa, giải phóng áp lực cho các môn chuyên ngành khó."
@@ -468,6 +506,15 @@ def _solve_single_milp(
         (prob.base_points_4 + retake_delta_pts + rem_points) / prob.total_credits
     )
     retake_credits = sum(r.credits for r in retake_recs)
+    total_retake_tuition = retake_credits * tuition_per_credit_vnd
+
+    sem_schedule = build_semester_schedule(
+        prob=prob,
+        rem_plans=rem_plans,
+        retake_recs=retake_recs,
+        max_credits_per_semester=max_credits_per_semester,
+        tuition_per_credit_vnd=tuition_per_credit_vnd,
+    )
 
     return RoadmapStrategyPlan(
         strategy_id=strategy_id,
@@ -480,10 +527,186 @@ def _solve_single_milp(
         hard_courses_requiring_a=hard_a,
         retake_course_count=len(retake_recs),
         retake_credits=retake_credits,
+        estimated_retake_tuition_vnd=total_retake_tuition,
         retake_recommendations=retake_recs,
         remaining_course_plans=rem_plans,
+        semester_schedule=sem_schedule,
         strategic_advice_vi="",
     )
+
+
+def build_semester_schedule(
+    prob: PreparedProblem,
+    rem_plans: list[RemainingCoursePlan],
+    retake_recs: list[RetakeRecommendation],
+    max_credits_per_semester: int = 18,
+    tuition_per_credit_vnd: int = 980000,
+) -> list[SemesterPlan]:
+    """Topological semester-by-semester scheduler balancing credit load, prereqs, and hard courses."""
+    done_codes = {c.course_code.upper() for c in prob.completed_gpa}
+    # Map code -> dependencies among remaining courses only
+    rem_codes = {r.course_code.upper() for r in rem_plans}
+    prereqs_in_rem: dict[str, list[str]] = {}
+    for r in rem_plans:
+        pred = prob.diff_by_code.get(r.course_code.upper())
+        raw_pr = pred.prerequisites if pred else []
+        prereqs_in_rem[r.course_code.upper()] = [
+            p.upper() for p in raw_pr if p.upper() in rem_codes and p.upper() != r.course_code.upper()
+        ]
+
+    # Queue items: (kind, recommended_semester, course_code, credits, diff_score, diff_tier, name, letter, min10, all_prereqs)
+    pending_retakes: list[dict] = [
+        {
+            "kind": "RETAKE",
+            "rec_sem": 1,
+            "code": rec.course_code.upper(),
+            "credits": rec.credits,
+            "diff": rec.difficulty_score,
+            "tier": (prob.diff_by_code[rec.course_code.upper()].tier if rec.course_code.upper() in prob.diff_by_code else "Trung bình"),
+            "name": rec.course_name,
+            "letter": rec.target_letter_grade,
+            "min10": rec.min_score_10,
+            "prereqs": [],
+        }
+        for rec in retake_recs
+    ]
+    pending_new: list[dict] = []
+    for rem in rem_plans:
+        pred = prob.diff_by_code.get(rem.course_code.upper())
+        pending_new.append(
+            {
+                "kind": "NEW",
+                "rec_sem": rem.recommended_semester,
+                "code": rem.course_code.upper(),
+                "credits": rem.credits,
+                "diff": rem.difficulty_score,
+                "tier": rem.difficulty_tier,
+                "name": rem.course_name,
+                "letter": rem.required_letter_grade,
+                "min10": rem.min_score_10,
+                "prereqs": list(pred.prerequisites) if pred else [],
+            }
+        )
+
+    satisfied: set[str] = set(done_codes)
+    semesters: list[SemesterPlan] = []
+    sem_idx = 1
+
+    while (pending_retakes or pending_new) and sem_idx <= 16:
+        cur_items: list[dict] = []
+        cur_creds = 0
+        hard_count = 0
+
+        # Prioritize 1-2 retakes early alongside regular new courses whose prerequisites are satisfied
+        eligible_new = [
+            it
+            for it in pending_new
+            if all(p in satisfied for p in prereqs_in_rem.get(it["code"], []))
+        ]
+        if not eligible_new and pending_new:
+            # Break any cyclic prerequisite defensively
+            eligible_new = sorted(pending_new, key=lambda x: x["rec_sem"])[:2]
+
+        # Sort eligible new by recommended_semester, putting capstone last
+        eligible_new.sort(
+            key=lambda it: (
+                1 if "Đồ án tốt nghiệp" in it["name"] or "Luận văn" in it["name"] else 0,
+                it["rec_sem"],
+                -it["diff"],
+            )
+        )
+
+        # Pick up to 1-2 retakes first (or more if few new courses remain)
+        retake_cap_this_sem = 2 if len(eligible_new) >= 3 else len(pending_retakes)
+        picked_retakes: list[dict] = []
+        for it in pending_retakes:
+            if len(picked_retakes) >= retake_cap_this_sem:
+                break
+            if cur_creds + it["credits"] <= max_credits_per_semester or not cur_items:
+                cur_items.append(it)
+                picked_retakes.append(it)
+                cur_creds += it["credits"]
+                if it["diff"] >= 8.0:
+                    hard_count += 1
+        for it in picked_retakes:
+            pending_retakes.remove(it)
+
+        # Fill remaining semester capacity with eligible new courses, avoiding >=3 extreme-difficulty courses if alternatives exist
+        picked_new: list[dict] = []
+        for pass_limit in (2, 99):
+            for it in eligible_new:
+                if it in picked_new:
+                    continue
+                if cur_creds + it["credits"] > max_credits_per_semester and cur_items:
+                    continue
+                if it["diff"] >= 8.0 and hard_count >= pass_limit:
+                    continue
+                cur_items.append(it)
+                picked_new.append(it)
+                cur_creds += it["credits"]
+                if it["diff"] >= 8.0:
+                    hard_count += 1
+            if cur_creds >= max_credits_per_semester - 2:
+                break
+
+        if not cur_items and pending_new:
+            forced = pending_new[0]
+            cur_items.append(forced)
+            picked_new.append(forced)
+            cur_creds += forced["credits"]
+            if forced["diff"] >= 8.0:
+                hard_count += 1
+
+        for it in picked_new:
+            pending_new.remove(it)
+            satisfied.add(it["code"])
+
+        new_creds = sum(x["credits"] for x in cur_items if x["kind"] == "NEW")
+        ret_creds = sum(x["credits"] for x in cur_items if x["kind"] == "RETAKE")
+        avg_diff = (
+            round(
+                sum(x["diff"] * x["credits"] for x in cur_items) / max(1, cur_creds),
+                2,
+            )
+            if cur_items
+            else 0.0
+        )
+        overload_msg: Optional[str] = None
+        if hard_count >= 3:
+            overload_msg = f"Cảnh báo nặng: Có {hard_count} môn Rất khó (≥ 8.0) dồn cùng kỳ."
+        elif cur_creds > max_credits_per_semester:
+            overload_msg = f"Vượt ngưỡng {max_credits_per_semester} TC/kỳ ({cur_creds} TC)."
+
+        semesters.append(
+            SemesterPlan(
+                semester_index=sem_idx,
+                semester_label=f"Học kỳ kế +{sem_idx}",
+                total_credits=cur_creds,
+                new_credits=new_creds,
+                retake_credits=ret_creds,
+                average_difficulty=avg_diff,
+                hard_course_count=hard_count,
+                overload_warning_vi=overload_msg,
+                estimated_tuition_vnd=cur_creds * tuition_per_credit_vnd,
+                courses=[
+                    SemesterPlannedCourse(
+                        course_code=it["code"],
+                        course_name=it["name"],
+                        credits=it["credits"],
+                        kind=it["kind"],
+                        difficulty_score=it["diff"],
+                        difficulty_tier=it["tier"],
+                        target_letter_grade=it["letter"],
+                        min_score_10=it["min10"],
+                        prerequisites=it["prereqs"],
+                    )
+                    for it in cur_items
+                ],
+            )
+        )
+        sem_idx += 1
+
+    return semesters
 
 
 def optimize_study_roadmap(
@@ -537,6 +760,8 @@ def optimize_study_roadmap(
         beta_friction=MODE_FRICTION_BETA["NO_RETAKE"],
         pinned_retakes=set(),
         excluded_retakes=excluded_set,
+        max_credits_per_semester=request.max_credits_per_semester,
+        tuition_per_credit_vnd=request.tuition_per_credit_vnd,
     )
     if plan_a.feasible:
         plan_a.strategic_advice_vi = (
@@ -568,6 +793,8 @@ def optimize_study_roadmap(
         beta_friction=hybrid_beta,
         pinned_retakes=pinned_set,
         excluded_retakes=excluded_set,
+        max_credits_per_semester=request.max_credits_per_semester,
+        tuition_per_credit_vnd=request.tuition_per_credit_vnd,
     )
 
     # 3. Strategy C: Low-Stress / Custom What-If
@@ -588,6 +815,8 @@ def optimize_study_roadmap(
         beta_friction=MODE_FRICTION_BETA["MIN_EFFORT"],
         pinned_retakes=pinned_set,
         excluded_retakes=excluded_set,
+        max_credits_per_semester=request.max_credits_per_semester,
+        tuition_per_credit_vnd=request.tuition_per_credit_vnd,
     )
 
     # Annotate grade relief vs Forward-Only on Plan B & Plan C

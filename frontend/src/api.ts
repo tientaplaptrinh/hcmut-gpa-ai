@@ -1,4 +1,5 @@
 import type {
+  CourseStudyAdviceResponse,
   CurriculumSchema,
   DifficultyDashboardResponse,
   GpaSummaryResponse,
@@ -120,6 +121,25 @@ export async function optimizeRoadmap(
     body: JSON.stringify(req),
   });
   return checkResp<RoadmapOptimizationResponse>(resp);
+}
+
+export async function fetchCourseStudyAdvice(
+  majorCode: string,
+  cohort: string,
+  courseCode: string,
+  targetLetterGrade = 'B+'
+): Promise<CourseStudyAdviceResponse> {
+  const resp = await fetch(`${API_BASE}/difficulty/advice`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      major_code: majorCode,
+      cohort,
+      course_code: courseCode,
+      target_letter_grade: targetLetterGrade,
+    }),
+  });
+  return checkResp<CourseStudyAdviceResponse>(resp);
 }
 
 export const TEMPLATE_CSV_URL = `${API_BASE}/transcript/template-csv`;

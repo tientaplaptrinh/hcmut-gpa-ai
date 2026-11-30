@@ -231,3 +231,48 @@ def test_capstone_floor_enforced_in_milp_and_full_7520201_e2e_api():
     for c_plan in low_fwd["remaining_course_plans"]:
         if c_plan["requires_min_c"]:
             assert c_plan["required_gpa_4"] >= 2.0
+
+
+def test_semester_schedule_tuition_cs_exact_credits_and_corrupt_xlsx_400():
+    client = TestClient(app)
+
+    # 1. Exact 128 credits in 7480101 K2025 + semester schedule + tuition ROI
+    r_opt = client.post(
+        "/api/roadmap/optimize",
+        json={
+            "major_code": "7480101",
+            "cohort": "K2025",
+            "completed_courses": [],
+            "target_gpa": 3.40,
+            "max_retake_courses": 0,
+            "max_credits_per_semester": 18,
+            "tuition_per_credit_vnd": 1000000,
+        },
+    )
+    assert r_opt.status_code == 200
+    opt = r_opt.json()
+    assert opt["total_curriculum_gpa_credits"] == 128
+    fwd = opt["strategies"][0]
+    assert len(fwd["semester_schedule"]) >= 6
+    scheduled_codes = {c["course_code"] for sem in fwd["semester_schedule"] for c in sem["courses"]}
+    planned_codes = {c["course_code"] for c in fwd["remaining_course_plans"]}
+    assert scheduled_codes == planned_codes
+
+    # 2. Corrupt xlsx returns 400 instead of 500
+    r_bad = client.post(
+        "/api/transcript/parse-file",
+        files={"file": ("broken.xlsx", b"not-a-valid-zip", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        data={"major_code": "7520201", "cohort": "K2025"},
+    )
+    assert r_bad.status_code == 400
+
+    # 3. Study advice endpoint
+    r_adv = client.post(
+        "/api/difficulty/advice",
+        json={"major_code": "7520201", "cohort": "K2025", "course_code": "EE2003", "target_letter_grade": "B+"},
+    )
+    assert r_adv.status_code == 200
+    adv = r_adv.json()
+    assert adv["course_code"] == "EE2003"
+    assert adv["weekly_hours_recommended"] >= 5.0
+    assert len(adv["exam_pitfalls_vi"]) >= 1

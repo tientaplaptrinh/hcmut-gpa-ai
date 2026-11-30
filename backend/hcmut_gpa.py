@@ -20,6 +20,7 @@ from typing import Iterable, Optional
 from backend.contracts import (
     CurriculumSchema,
     GpaSummaryResponse,
+    GraduationAudit,
     RetakeAttempt,
     SpecialStatus,
     StudentCourseRecord,
@@ -74,7 +75,7 @@ LETTER_TO_REP_SCORE10: dict[str, float] = {
 }
 
 FAIL_SPECIAL_CODES = {"VT", "CT", "KD"}
-EXEMPT_PASS_CODES = {"MT", "BL", "DT", " P", "P", "Đ", "DAT"}
+EXEMPT_PASS_CODES = {"MT", "BL", "DT", "P", "Đ", "DAT"}
 WITHDRAWN_CODES = {"RT", "W"}
 IN_PROGRESS_CODES = {"CH", "-", "--", "", "IP", "N/A"}
 
@@ -400,11 +401,19 @@ def select_optimal_electives(
         return elective_courses, []
 
     passed_electives = [c for c in elective_courses if c.passed and c.counts_for_gpa and c.credits > 0]
-    other_electives = [c for c in elective_courses if c not in passed_electives]
+    failed_gpa_electives = [
+        c
+        for c in elective_courses
+        if (not c.passed) and c.counts_for_gpa and c.status in ("NORMAL", "FAIL_SPECIAL") and c.credits > 0
+    ]
+    non_gpa_or_zero = [c for c in elective_courses if c not in passed_electives and c not in failed_gpa_electives]
 
     total_elec_credits = sum(c.credits for c in passed_electives)
-    if total_elec_credits <= required_elective_credits:
+    if total_elec_credits < required_elective_credits:
         return elective_courses, []
+    if total_elec_credits == required_elective_credits:
+        # Required elective credits already met by passed courses; exclude surplus failed electives
+        return passed_electives + non_gpa_or_zero, failed_gpa_electives
 
     # Sort descending by (gpa_4, score_10, credits)
     sorted_elec = sorted(
@@ -443,7 +452,7 @@ def select_optimal_electives(
 
         selected = [sorted_elec[i] for i in range(n) if best_mask & (1 << i)]
         excluded = [sorted_elec[i] for i in range(n) if not (best_mask & (1 << i))]
-        return selected + other_electives, excluded
+        return selected + non_gpa_or_zero, excluded + failed_gpa_electives
 
     # Greedy fallback for >18 electives
     selected = []
@@ -455,7 +464,110 @@ def select_optimal_electives(
             acc += c.credits
         else:
             excluded.append(c)
-    return selected + other_electives, excluded
+    return selected + non_gpa_or_zero, excluded + failed_gpa_electives
+
+
+def compute_graduation_audit(
+    deduped: list[StudentCourseRecord],
+    selected_elec: list[StudentCourseRecord],
+    curriculum: Optional[CurriculumSchema],
+    gpa_4: float,
+    attempted_gpa_credits: int,
+) -> GraduationAudit:
+    """Compute HCMUT graduation checklist & academic standing warnings."""
+    comp_completed = sum(
+        c.credits
+        for c in deduped
+        if not c.is_elective and c.counts_for_gpa and c.passed and c.credits > 0
+    )
+    req_elec = curriculum.required_elective_credits if curriculum else 0
+    comp_total = (
+        max(0, curriculum.total_gpa_credits - req_elec)
+        if curriculum
+        else comp_completed
+    )
+    elec_completed = sum(
+        c.credits for c in selected_elec if c.counts_for_gpa and c.passed and c.credits > 0
+    )
+
+    pe_count = 0
+    gdqp_done = False
+    eng_count = 0
+    capstone_failed: list[str] = []
+    failed_pending: list[str] = []
+    failed_credits = 0
+
+    for c in deduped:
+        code_u = c.course_code.upper()
+        norm_name = strip_accents(c.course_name).lower()
+        if c.passed:
+            if code_u.startswith(("PE", "GDTC")) or "giao duc the chat" in norm_name:
+                pe_count += 1
+            if code_u.startswith(("MI", "QP", "GDQP")) or "quoc phong" in norm_name:
+                gdqp_done = True
+            if code_u.startswith(("LA", "EN")) or "anh van" in norm_name:
+                eng_count += 1
+        elif c.status in ("NORMAL", "FAIL_SPECIAL") and c.counts_for_gpa:
+            failed_pending.append(c.course_code)
+            failed_credits += c.credits
+            if c.requires_min_c:
+                capstone_failed.append(c.course_code)
+
+    pe_req = (
+        sum(
+            1
+            for c in curriculum.courses
+            if c.course_code.upper().startswith(("PE", "GDTC"))
+        )
+        if curriculum
+        else 4
+    ) or 4
+    eng_req = (
+        sum(
+            1
+            for c in curriculum.courses
+            if c.course_code.upper().startswith("LA") and c.credits > 0
+        )
+        if curriculum
+        else 4
+    ) or 4
+
+    warn_level = "NONE"
+    warn_msg = "Tiến độ học vụ ổn định theo quy chế ĐHBK."
+    if attempted_gpa_credits > 0:
+        if gpa_4 < 2.00 or failed_credits > 10:
+            warn_level = "WARNING"
+            warn_msg = (
+                f"Cảnh báo học vụ: GPA hiện tại ({gpa_4:.2f}) dưới ngưỡng 2.00 hoặc còn {failed_credits} TC chưa đạt. "
+                "Cần ưu tiên học lại các môn điểm F/VT/dưới sàn C ngay học kỳ tới."
+            )
+        elif capstone_failed or failed_credits > 0 or gpa_4 < 2.50:
+            warn_level = "WATCH"
+            warn_msg = (
+                f"Lưu ý tiến độ: Có {len(failed_pending)} học phần chưa đạt ({failed_credits} TC) "
+                + (
+                    f"(gồm môn sàn ≥ C: {', '.join(capstone_failed)}) "
+                    if capstone_failed
+                    else ""
+                )
+                + "cần đăng ký học lại để đủ điều kiện xét tốt nghiệp."
+            )
+
+    return GraduationAudit(
+        compulsory_completed_credits=comp_completed,
+        compulsory_total_credits=comp_total,
+        elective_completed_credits=elec_completed,
+        elective_required_credits=req_elec,
+        pe_completed_count=pe_count,
+        pe_required_count=pe_req,
+        gdqp_completed=gdqp_done,
+        english_completed_count=eng_count,
+        english_required_count=eng_req,
+        capstone_or_internship_failed=capstone_failed,
+        failed_courses_pending_retake=failed_pending,
+        academic_warning_level=warn_level,
+        academic_warning_vi=warn_msg,
+    )
 
 
 def calculate_gpa_summary(
@@ -524,6 +636,14 @@ def calculate_gpa_summary(
         ceiling_no_retake = 4.00
         ceiling_with_retake = 4.00
 
+    audit = compute_graduation_audit(
+        deduped=deduped,
+        selected_elec=selected_elec,
+        curriculum=curriculum,
+        gpa_4=gpa_4,
+        attempted_gpa_credits=attempted_gpa_credits,
+    )
+
     return GpaSummaryResponse(
         gpa_4=gpa_4,
         gpa_10=gpa_10,
@@ -539,4 +659,5 @@ def calculate_gpa_summary(
         selected_elective_codes=[c.course_code for c in selected_elec if c.counts_for_gpa],
         excluded_extra_elective_codes=[c.course_code for c in excluded_elec],
         normalized_courses=deduped,
+        graduation_audit=audit,
     )

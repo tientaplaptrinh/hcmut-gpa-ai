@@ -11,13 +11,16 @@ Combines:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from typing import Optional
+import urllib.request
 
 from backend.contracts import (
     CourseDifficultyPrediction,
     CourseItem,
+    CourseStudyAdviceResponse,
     CurriculumSchema,
     DifficultyDashboardResponse,
     DifficultyTier,
@@ -582,4 +585,88 @@ def build_difficulty_dashboard(
         block_averages=block_averages,
         semester_trends=semester_trends,
         courses=predictions,
+    )
+
+
+def generate_course_study_advice(
+    curriculum: CurriculumSchema,
+    course_code: str,
+    target_letter_grade: str = "B+",
+) -> Optional[CourseStudyAdviceResponse]:
+    """Generate targeted study advice for a specific HCMUT course using optional Gemini API + domain engine."""
+    dashboard = build_difficulty_dashboard(curriculum)
+    pred = next(
+        (p for p in dashboard.courses if p.course_code.upper() == course_code.strip().upper()),
+        None,
+    )
+    if pred is None:
+        return None
+
+    weekly_hours = round(
+        max(3.0, pred.credits * (1.2 + pred.effective_difficulty_score * 0.18)),
+        1,
+    )
+    key_topics = list(pred.challenge_tags) or [pred.knowledge_block, f"{pred.credits} tín chỉ"]
+    pitfalls = [
+        f"Không bỏ lỡ điểm thành phần (BT/TN/BTL/GK): môn {pred.course_code} cần tích lũy chắc điểm quá trình trước kỳ thi cuối kỳ.",
+    ]
+    if pred.prerequisites:
+        pitfalls.append(
+            f"Ôn nhanh kiến thức nền từ học phần tiên quyết ({', '.join(pred.prerequisites[:3])}) ngay tuần đầu."
+        )
+    if pred.requires_min_c:
+        pitfalls.append("Học phần có điểm sàn tốt nghiệp ≥ C (5.5 hệ 10) — kiểm tra tiến độ hàng tuần với GVHD.")
+    if pred.effective_difficulty_score >= 8.0:
+        pitfalls.append("Luyện tối thiểu 3–5 bộ đề thi Bách Khoa các học kỳ trước (K21–K24) để tránh bẫy tốc độ và phân loại.")
+
+    strategy_vi = (
+        f"Để đạt tối thiểu {target_letter_grade} môn {pred.course_code} — {pred.course_name} "
+        f"(độ khó {pred.effective_difficulty_score:.1f}/10): {pred.rationale_vi} "
+        f"Khuyến nghị dành khoảng {weekly_hours:.1f} giờ tự học/tuần, bám sát bài tập lớn/thí nghiệm để gánh áp lực phòng thi cuối kỳ."
+    )
+    source: str = "HCMUT_DOMAIN_ENGINE"
+
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        try:
+            prompt = (
+                f"Bạn là cố vấn học tập ĐH Bách Khoa TP.HCM (HCMUT). Hãy viết đúng 1 đoạn tư vấn ngắn gọn (<= 90 từ tiếng Việt) "
+                f"giúp sinh viên ngành {curriculum.major_name} đạt điểm chữ {target_letter_grade} môn {pred.course_code} ({pred.course_name}, "
+                f"độ khó {pred.effective_difficulty_score}/10). Tập trung vào điểm thành phần, BTL/TN và mẹo ôn thi cuối kỳ."
+            )
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"gemini-2.0-flash:generateContent?key={gemini_key}"
+            )
+            payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                cand_text = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                    .strip()
+                )
+                if cand_text:
+                    strategy_vi = cand_text
+                    source = "GEMINI_AI"
+        except Exception:
+            pass
+
+    return CourseStudyAdviceResponse(
+        course_code=pred.course_code,
+        course_name=pred.course_name,
+        target_letter_grade=target_letter_grade,
+        source=source,  # type: ignore[arg-type]
+        study_strategy_vi=strategy_vi,
+        weekly_hours_recommended=weekly_hours,
+        key_focus_topics=key_topics,
+        exam_pitfalls_vi=pitfalls,
     )

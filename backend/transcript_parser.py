@@ -15,8 +15,10 @@ import csv
 import io
 import re
 from typing import Any, Optional
+from zipfile import BadZipFile
 
 import openpyxl
+from openpyxl.utils.exceptions import InvalidFileException
 from rapidfuzz import fuzz, process
 
 from backend.contracts import (
@@ -699,10 +701,15 @@ def parse_transcript_file(
     """Parse an uploaded .xlsx or .csv file strictly in memory."""
     lower_name = (filename or "").lower()
     if lower_name.endswith(".xlsx"):
-        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
-        ws = wb.active
-        rows = [list(r) for r in ws.iter_rows(values_only=True)]
-        wb.close()
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
+            ws = wb.active
+            rows = [list(r) for r in ws.iter_rows(values_only=True)]
+            wb.close()
+        except (BadZipFile, InvalidFileException, KeyError, ValueError, OSError) as exc:
+            raise ValueError(
+                "File Excel (.xlsx) không hợp lệ hoặc bị hỏng. Vui lòng xuất lại file .xlsx chuẩn hoặc dùng file .csv."
+            ) from exc
         return parse_tabular_rows(rows, curriculum=curriculum)
 
     # CSV / TSV fallback

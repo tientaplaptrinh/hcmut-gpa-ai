@@ -120,6 +120,22 @@ export interface StudentCourseRecord {
   retake_history: RetakeAttempt[];
 }
 
+export interface GraduationAudit {
+  compulsory_completed_credits: number;
+  compulsory_total_credits: number;
+  elective_completed_credits: number;
+  elective_required_credits: number;
+  pe_completed_count: number;
+  pe_required_count: number;
+  gdqp_completed: boolean;
+  english_completed_count: number;
+  english_required_count: number;
+  capstone_or_internship_failed: string[];
+  failed_courses_pending_retake: string[];
+  academic_warning_level: 'NONE' | 'WATCH' | 'WARNING';
+  academic_warning_vi: string;
+}
+
 export interface GpaSummaryResponse {
   gpa_4: number;
   gpa_10: number;
@@ -135,6 +151,7 @@ export interface GpaSummaryResponse {
   selected_elective_codes: string[];
   excluded_extra_elective_codes: string[];
   normalized_courses: StudentCourseRecord[];
+  graduation_audit?: GraduationAudit | null;
 }
 
 export interface TranscriptParseResponse {
@@ -162,6 +179,8 @@ export interface RetakeRecommendation {
   gpa_gain_contribution: number;
   effort_cost: number;
   roi_score: number;
+  estimated_retake_tuition_vnd: number;
+  roi_per_million_vnd: number;
   reason_vi: string;
 }
 
@@ -182,6 +201,31 @@ export interface RemainingCoursePlan {
   gpa_delta_vs_forward: number;
 }
 
+export interface SemesterPlannedCourse {
+  course_code: string;
+  course_name: string;
+  credits: number;
+  kind: 'NEW' | 'RETAKE';
+  difficulty_score: number;
+  difficulty_tier: DifficultyTier;
+  target_letter_grade: string;
+  min_score_10: number;
+  prerequisites: string[];
+}
+
+export interface SemesterPlan {
+  semester_index: number;
+  semester_label: string;
+  total_credits: number;
+  new_credits: number;
+  retake_credits: number;
+  average_difficulty: number;
+  hard_course_count: number;
+  overload_warning_vi?: string | null;
+  estimated_tuition_vnd: number;
+  courses: SemesterPlannedCourse[];
+}
+
 export interface RoadmapStrategyPlan {
   strategy_id: StrategyId;
   strategy_name_vi: string;
@@ -196,8 +240,10 @@ export interface RoadmapStrategyPlan {
   hard_courses_requiring_a: number;
   retake_course_count: number;
   retake_credits: number;
+  estimated_retake_tuition_vnd: number;
   retake_recommendations: RetakeRecommendation[];
   remaining_course_plans: RemainingCoursePlan[];
+  semester_schedule: SemesterPlan[];
   strategic_advice_vi: string;
 }
 
@@ -219,10 +265,23 @@ export interface RoadmapOptimizationRequest {
   target_gpa: number;
   max_retake_courses: number;
   max_retake_credits?: number | null;
+  max_credits_per_semester?: number;
+  tuition_per_credit_vnd?: number;
   preference_mode: PreferenceMode;
   pinned_retakes: string[];
   excluded_retakes: string[];
   user_difficulty_overrides: Record<string, number>;
+}
+
+export interface CourseStudyAdviceResponse {
+  course_code: string;
+  course_name: string;
+  target_letter_grade: string;
+  source: 'GEMINI_AI' | 'HCMUT_DOMAIN_ENGINE';
+  study_strategy_vi: string;
+  weekly_hours_recommended: number;
+  key_focus_topics: string[];
+  exam_pitfalls_vi: string[];
 }
 
 export interface RoadmapOptimizationResponse {

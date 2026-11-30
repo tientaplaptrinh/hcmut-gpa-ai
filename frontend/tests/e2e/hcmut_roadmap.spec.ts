@@ -186,4 +186,60 @@ test.describe('BK-GPA & Optimal Study Roadmap AI — Full HCMUT Student Journey'
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test('Bug fixes & Part 2 features: Smooth score typing, Audit card, Timeline, Exam Calculator & Major Switch Reset', async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto('/');
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+
+    await page.getByTestId('start-roadmap-btn').click();
+    await expect(page.getByTestId('difficulty-dashboard')).toBeVisible();
+    await page.getByTestId('goto-gpa-dashboard-btn').click();
+    await page.getByTestId('quick-load-sample-btn').click();
+
+    // 1. Graduation Audit Card visible
+    await expect(page.getByTestId('graduation-audit-card')).toBeVisible();
+
+    // 2. NumericDraftInput allows clearing and typing 9.5 without snap-back
+    const firstNumInput = page.locator('table tbody input[type="number"]').first();
+    await firstNumInput.click();
+    await firstNumInput.fill('');
+    expect(await firstNumInput.inputValue()).toBe('');
+    await firstNumInput.type('9.5');
+    await firstNumInput.blur();
+    await page.waitForTimeout(400);
+    expect(await firstNumInput.inputValue()).toBe('9.5');
+
+    // 3. Optimize -> Check Timeline tab & Exam Target Calculator modal
+    await page.getByTestId('optimize-roadmap-btn').click();
+    await expect(page.getByTestId('roadmap-comparison-panel')).toBeVisible();
+
+    await page.getByTestId('detail-tab-semesters').click();
+    await expect(page.getByTestId('semester-timeline-panel')).toBeVisible();
+    await page.getByTestId('detail-tab-courses').click();
+
+    const firstCalcBtn = page.locator('[data-testid^="calc-exam-"]').first();
+    await firstCalcBtn.click();
+    await expect(page.getByTestId('exam-target-modal')).toBeVisible();
+    await page.getByTestId('exam-target-modal').locator('button').first().click();
+    await expect(page.getByTestId('exam-target-modal')).toBeHidden();
+
+    // 4. Switching major clears stale roadmapResult
+    await page.locator('select[aria-label="Đổi nhanh ngành học"]').selectOption('7480101');
+    await expect(page.getByText(/Khoa học Máy tính \(K2025\)/)).toBeVisible();
+    await expect(page.getByTestId('roadmap-comparison-panel')).toHaveCount(0);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

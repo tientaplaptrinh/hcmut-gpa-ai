@@ -23,9 +23,13 @@ import {
   Layers,
   BookOpen,
   GitBranch,
+  Sparkles,
+  Clock,
 } from 'lucide-react';
+import { fetchCourseStudyAdvice } from '../api';
 import type {
   CourseDifficultyPrediction,
+  CourseStudyAdviceResponse,
   DifficultyDashboardResponse,
   DifficultyTier,
 } from '../types';
@@ -69,10 +73,30 @@ export const DifficultyDashboard: React.FC<DifficultyDashboardProps> = ({
   const [tierFilter, setTierFilter] = useState<string>('ALL');
   const [semesterFilter, setSemesterFilter] = useState<string>('ALL');
   const [expandedCodes, setExpandedCodes] = useState<Record<string, boolean>>({});
+  const [adviceMap, setAdviceMap] = useState<Record<string, CourseStudyAdviceResponse>>({});
+  const [loadingAdviceCode, setLoadingAdviceCode] = useState<string | null>(null);
 
   const toggleExpand = (code: string) => {
     setExpandedCodes((prev) => ({ ...prev, [code]: !prev[code] }));
   };
+
+  const handleLoadAdvice = async (courseCode: string) => {
+    if (!data || adviceMap[courseCode]) return;
+    setLoadingAdviceCode(courseCode);
+    try {
+      const res = await fetchCourseStudyAdvice(data.major_code, data.cohort, courseCode, 'B+');
+      setAdviceMap((prev) => ({ ...prev, [courseCode]: res }));
+    } catch (err) {
+      console.error('Failed to load study advice:', err);
+    } finally {
+      setLoadingAdviceCode(null);
+    }
+  };
+
+  const curriculumCodeSet = useMemo(() => {
+    if (!data) return new Set<string>();
+    return new Set(data.courses.map((c) => c.course_code.toUpperCase()));
+  }, [data]);
 
   const filteredCourses = useMemo(() => {
     if (!data) return [];
@@ -537,9 +561,70 @@ export const DifficultyDashboard: React.FC<DifficultyDashboardProps> = ({
                                   </span>
                                 ))}
                                 {course.prerequisites.length > 0 && (
-                                  <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-xs font-semibold text-amber-800 dark:text-amber-300">
-                                    Tiên quyết: {course.prerequisites.join(', ')}
-                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                                      Tiên quyết:
+                                    </span>
+                                    {course.prerequisites.map((pr) => {
+                                      const inCurr = curriculumCodeSet.has(pr.toUpperCase());
+                                      return inCurr ? (
+                                        <button
+                                          key={pr}
+                                          type="button"
+                                          onClick={() => setSearch(pr)}
+                                          title={`Lọc để xem môn ${pr}`}
+                                          className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-xs font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer"
+                                        >
+                                          {pr}
+                                        </button>
+                                      ) : (
+                                        <span
+                                          key={pr}
+                                          title="Mã học phần tương đương / chương trình cũ"
+                                          className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-400"
+                                        >
+                                          {pr} (ngoài khung)
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="pt-2">
+                                {!adviceMap[course.course_code] ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleLoadAdvice(course.course_code)}
+                                    disabled={loadingAdviceCode === course.course_code}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#034EA2] text-white text-xs font-bold hover:bg-[#023e82] cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Sparkles className="w-3.5 h-3.5" />
+                                    {loadingAdviceCode === course.course_code
+                                      ? 'Đang tạo chiến lược ôn thi...'
+                                      : 'Xem Chiến lược Ôn thi & Giờ tự học (AI)'}
+                                  </button>
+                                ) : (
+                                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 space-y-1.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-xs font-extrabold text-[#034EA2] dark:text-sky-400 flex items-center gap-1.5">
+                                        <Sparkles className="w-3.5 h-3.5" />
+                                        Chiến lược Đạt ≥ {adviceMap[course.course_code].target_letter_grade}
+                                      </span>
+                                      <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                                        <Clock className="w-3.5 h-3.5" />
+                                        {adviceMap[course.course_code].weekly_hours_recommended} giờ tự học/tuần
+                                      </span>
+                                    </div>
+                                    <p className="text-xs text-slate-700 dark:text-slate-200">
+                                      {adviceMap[course.course_code].study_strategy_vi}
+                                    </p>
+                                    <ul className="list-disc pl-4 text-xs text-slate-600 dark:text-slate-300 space-y-0.5">
+                                      {adviceMap[course.course_code].exam_pitfalls_vi.map((tip, i) => (
+                                        <li key={i}>{tip}</li>
+                                      ))}
+                                    </ul>
+                                  </div>
                                 )}
                               </div>
                             </div>

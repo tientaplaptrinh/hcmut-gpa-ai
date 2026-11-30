@@ -178,6 +178,22 @@ class GpaCalculationRequest(BaseModel):
     total_curriculum_gpa_credits: Optional[int] = None
 
 
+class GraduationAudit(BaseModel):
+    compulsory_completed_credits: int = 0
+    compulsory_total_credits: int = 0
+    elective_completed_credits: int = 0
+    elective_required_credits: int = 0
+    pe_completed_count: int = 0
+    pe_required_count: int = 4
+    gdqp_completed: bool = False
+    english_completed_count: int = 0
+    english_required_count: int = 4
+    capstone_or_internship_failed: list[str] = Field(default_factory=list)
+    failed_courses_pending_retake: list[str] = Field(default_factory=list)
+    academic_warning_level: Literal["NONE", "WATCH", "WARNING"] = "NONE"
+    academic_warning_vi: str = "Tiến độ học vụ bình thường."
+
+
 class GpaSummaryResponse(BaseModel):
     gpa_4: float
     gpa_10: float
@@ -193,6 +209,7 @@ class GpaSummaryResponse(BaseModel):
     selected_elective_codes: list[str] = Field(default_factory=list)
     excluded_extra_elective_codes: list[str] = Field(default_factory=list)
     normalized_courses: list[StudentCourseRecord] = Field(default_factory=list)
+    graduation_audit: Optional[GraduationAudit] = None
 
 
 class TranscriptParseTextRequest(BaseModel):
@@ -226,6 +243,8 @@ class RetakeRecommendation(BaseModel):
     gpa_gain_contribution: float
     effort_cost: float
     roi_score: float
+    estimated_retake_tuition_vnd: int = 0
+    roi_per_million_vnd: float = 0.0
     reason_vi: str
 
 
@@ -246,6 +265,31 @@ class RemainingCoursePlan(BaseModel):
     gpa_delta_vs_forward: float = 0.0
 
 
+class SemesterPlannedCourse(BaseModel):
+    course_code: str
+    course_name: str
+    credits: int
+    kind: Literal["NEW", "RETAKE"]
+    difficulty_score: float
+    difficulty_tier: DifficultyTier
+    target_letter_grade: str
+    min_score_10: float
+    prerequisites: list[str] = Field(default_factory=list)
+
+
+class SemesterPlan(BaseModel):
+    semester_index: int
+    semester_label: str
+    total_credits: int
+    new_credits: int
+    retake_credits: int
+    average_difficulty: float
+    hard_course_count: int
+    overload_warning_vi: Optional[str] = None
+    estimated_tuition_vnd: int = 0
+    courses: list[SemesterPlannedCourse] = Field(default_factory=list)
+
+
 class RoadmapStrategyPlan(BaseModel):
     strategy_id: StrategyId
     strategy_name_vi: str
@@ -260,8 +304,10 @@ class RoadmapStrategyPlan(BaseModel):
     hard_courses_requiring_a: int = 0
     retake_course_count: int = 0
     retake_credits: int = 0
+    estimated_retake_tuition_vnd: int = 0
     retake_recommendations: list[RetakeRecommendation] = Field(default_factory=list)
     remaining_course_plans: list[RemainingCoursePlan] = Field(default_factory=list)
+    semester_schedule: list[SemesterPlan] = Field(default_factory=list)
     strategic_advice_vi: str
 
 
@@ -283,10 +329,30 @@ class RoadmapOptimizationRequest(BaseModel):
     target_gpa: float = Field(..., ge=1.0, le=4.0)
     max_retake_courses: int = Field(default=3, ge=0, le=10)
     max_retake_credits: Optional[int] = Field(default=None, ge=0)
+    max_credits_per_semester: int = Field(default=18, ge=12, le=24)
+    tuition_per_credit_vnd: int = Field(default=980000, ge=0)
     preference_mode: PreferenceMode = "BALANCED"
     pinned_retakes: list[str] = Field(default_factory=list)
     excluded_retakes: list[str] = Field(default_factory=list)
     user_difficulty_overrides: dict[str, float] = Field(default_factory=dict)
+
+
+class CourseStudyAdviceRequest(BaseModel):
+    major_code: str
+    cohort: str = "K2025"
+    course_code: str
+    target_letter_grade: str = "B+"
+
+
+class CourseStudyAdviceResponse(BaseModel):
+    course_code: str
+    course_name: str
+    target_letter_grade: str
+    source: Literal["GEMINI_AI", "HCMUT_DOMAIN_ENGINE"]
+    study_strategy_vi: str
+    weekly_hours_recommended: float
+    key_focus_topics: list[str] = Field(default_factory=list)
+    exam_pitfalls_vi: list[str] = Field(default_factory=list)
 
 
 class RoadmapOptimizationResponse(BaseModel):

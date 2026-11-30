@@ -1,12 +1,17 @@
 import React from 'react';
-import { Sparkles, Target, RotateCcw, SlidersHorizontal, Lock, Ban } from 'lucide-react';
+import { Sparkles, Target, RotateCcw, SlidersHorizontal, Lock, Ban, Coins, CalendarClock } from 'lucide-react';
 import type { PreferenceMode } from '../types';
+import { NumericDraftInput } from './NumericDraftInput';
 
 interface WhatIfRetakeControlsProps {
   targetGpa: number;
   onChangeTargetGpa: (val: number) => void;
   maxRetakeCourses: number;
   onChangeMaxRetakes: (val: number) => void;
+  maxCreditsPerSemester: number;
+  onChangeMaxCreditsPerSemester: (val: number) => void;
+  tuitionPerCreditVnd: number;
+  onChangeTuitionPerCreditVnd: (val: number) => void;
   preferenceMode: PreferenceMode;
   onChangePreferenceMode: (mode: PreferenceMode) => void;
   pinnedRetakes: string[];
@@ -28,6 +33,10 @@ export const WhatIfRetakeControls: React.FC<WhatIfRetakeControlsProps> = ({
   onChangeTargetGpa,
   maxRetakeCourses,
   onChangeMaxRetakes,
+  maxCreditsPerSemester,
+  onChangeMaxCreditsPerSemester,
+  tuitionPerCreditVnd,
+  onChangeTuitionPerCreditVnd,
   preferenceMode,
   onChangePreferenceMode,
   pinnedRetakes,
@@ -73,20 +82,15 @@ export const WhatIfRetakeControls: React.FC<WhatIfRetakeControlsProps> = ({
             >
               GPA Tốt nghiệp Mong muốn (Thang 4.0)
             </label>
-            <input
+            <NumericDraftInput
               id="target-gpa-input"
               data-testid="target-gpa-input"
-              type="number"
               min={1.0}
               max={4.0}
               step={0.01}
+              decimals={2}
               value={targetGpa}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                if (!Number.isNaN(v)) {
-                  onChangeTargetGpa(Math.max(1.0, Math.min(4.0, v)));
-                }
-              }}
+              onCommit={onChangeTargetGpa}
               className="w-24 px-3 py-1.5 text-right text-base font-extrabold rounded-xl border-2 border-[#034EA2] bg-blue-50/60 dark:bg-slate-800 text-[#034EA2] dark:text-sky-300 focus:outline-none"
             />
           </div>
@@ -178,6 +182,49 @@ export const WhatIfRetakeControls: React.FC<WhatIfRetakeControlsProps> = ({
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
             Hàm mục tiêu lồi ưu tiên tránh ép điểm A ở các môn độ khó ≥ 8.0.
           </p>
+        </div>
+      </div>
+
+      {/* Semester Credit Cap & Tuition Rate Bar */}
+      <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+          <div className="flex items-center gap-1.5 font-bold text-slate-700 dark:text-slate-200">
+            <CalendarClock className="w-4 h-4 text-[#034EA2] dark:text-sky-400" />
+            <span>Giới hạn Tín chỉ / Học kỳ (Lịch trình):</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {[15, 18, 20, 22].map((cap) => (
+              <button
+                key={cap}
+                type="button"
+                onClick={() => onChangeMaxCreditsPerSemester(cap)}
+                className={`px-2.5 py-1 rounded-lg font-bold border cursor-pointer ${
+                  maxCreditsPerSemester === cap
+                    ? 'bg-[#034EA2] text-white border-[#034EA2]'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-600'
+                }`}
+              >
+                {cap} TC
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+          <div className="flex items-center gap-1.5 font-bold text-slate-700 dark:text-slate-200">
+            <Coins className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+            <span>Đơn giá Học phí / Tín chỉ:</span>
+          </div>
+          <select
+            aria-label="Đơn giá học phí mỗi tín chỉ"
+            value={tuitionPerCreditVnd}
+            onChange={(e) => onChangeTuitionPerCreditVnd(Number(e.target.value))}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 font-bold text-slate-800 dark:text-slate-100"
+          >
+            <option value={980000}>CT Tiêu chuẩn (~980k / TC)</option>
+            <option value={2100000}>CT Dạy &amp; Học bằng Tiếng Anh (~2.1 triệu / TC)</option>
+            <option value={2600000}>CT Tiên tiến / Quốc tế (~2.6 triệu / TC)</option>
+          </select>
         </div>
       </div>
 
