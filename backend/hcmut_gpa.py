@@ -644,6 +644,8 @@ def calculate_gpa_summary(
         attempted_gpa_credits=attempted_gpa_credits,
     )
 
+    # Combine active + inactive (RT/CH) so UI keeps withdrawn/in-progress visible as non-GPA
+    normalized_all = deduped + _inactive
     return GpaSummaryResponse(
         gpa_4=gpa_4,
         gpa_10=gpa_10,
@@ -658,6 +660,6 @@ def calculate_gpa_summary(
         total_curriculum_gpa_credits=effective_total_credits,
         selected_elective_codes=[c.course_code for c in selected_elec if c.counts_for_gpa],
         excluded_extra_elective_codes=[c.course_code for c in excluded_elec],
-        normalized_courses=deduped,
+        normalized_courses=normalized_all,
         graduation_audit=audit,
     )

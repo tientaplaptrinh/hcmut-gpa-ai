@@ -45,6 +45,7 @@ export const ImportTranscriptModal: React.FC<ImportTranscriptModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<TranscriptParseResponse | null>(null);
   const [editedCourses, setEditedCourses] = useState<StudentCourseRecord[]>([]);
+  const [includeWithdrawnAndInProgress, setIncludeWithdrawnAndInProgress] = useState<boolean>(true);
 
   if (!isOpen) return null;
 
@@ -199,7 +200,9 @@ export const ImportTranscriptModal: React.FC<ImportTranscriptModalProps> = ({
                 rows={6}
                 data-testid="mybk-paste-textarea"
                 value={rawText}
-                onChange={(e) => setRawText(e.target.value)}
+                onChange={(e) =>
+                  setRawText(e.target.value.replace(/\u00a0/g, ' ').replace(/\u200b/g, ''))
+                }
                 placeholder={`Ví dụ dòng copy từ MyBK:\nHọc kỳ 1 - Năm học 2024 - 2025\n1\tMT1003\tGiải tích 1\t4\tBT:8.5 GK:7.5\t8,5\t8,5\tA\n2\tSP1031\tTriết học Mác - Lênin\t3\t6,0\t5,5\t5,7\tC`}
                 className="w-full p-3.5 text-xs sm:text-sm font-mono rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#034EA2]"
               />
@@ -348,7 +351,7 @@ export const ImportTranscriptModal: React.FC<ImportTranscriptModalProps> = ({
                                 data-testid="retake-badge"
                                 className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
                               >
-                                Đã học cải thiện ({c.retake_history.map((h) => h.letter_grade).join(' → ')})
+                                Học cải thiện — Tính điểm cao nhất ({c.retake_history.map((h) => h.letter_grade).join(' → ')})
                               </span>
                             )}
                             {!c.counts_for_gpa && (
@@ -389,6 +392,41 @@ export const ImportTranscriptModal: React.FC<ImportTranscriptModalProps> = ({
                   </tbody>
                 </table>
               </div>
+
+              {preview.withdrawn_or_inprogress.length > 0 && (
+                <div
+                  className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2"
+                  data-testid="preview-withdrawn-section"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                      Môn Rút môn (RT) / Chờ điểm (CH) phát hiện ({preview.withdrawn_or_inprogress.length} môn — Mặc định KHÔNG tính vào GPA):
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeWithdrawnAndInProgress}
+                        onChange={(e) => setIncludeWithdrawnAndInProgress(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-[#034EA2]"
+                      />
+                      Hiển thị trong bảng theo dõi (Không tính GPA)
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {preview.withdrawn_or_inprogress.map((w, idx) => (
+                      <span
+                        key={`wd-${w.course_code}-${idx}`}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                      >
+                        <strong className="text-[#034EA2] dark:text-sky-400">{w.course_code}</strong> — {w.course_name}{' '}
+                        <span className="ml-1 px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-[10px] font-bold">
+                          {w.status === 'WITHDRAWN' ? 'Rút môn (RT)' : 'Chờ điểm (CH)'}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -406,9 +444,17 @@ export const ImportTranscriptModal: React.FC<ImportTranscriptModalProps> = ({
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              disabled={!preview || editedCourses.length === 0}
+              disabled={
+                !preview ||
+                (editedCourses.length === 0 &&
+                  (!includeWithdrawnAndInProgress || preview.withdrawn_or_inprogress.length === 0))
+              }
               onClick={() => {
-                onApply(editedCourses, 'MERGE');
+                const payload =
+                  includeWithdrawnAndInProgress && preview
+                    ? [...editedCourses, ...preview.withdrawn_or_inprogress]
+                    : editedCourses;
+                onApply(payload, 'MERGE');
                 onClose();
               }}
               className="px-4 py-2 rounded-xl border border-[#034EA2] text-[#034EA2] dark:text-sky-300 dark:border-sky-400 text-xs sm:text-sm font-bold disabled:opacity-40 hover:bg-blue-50 dark:hover:bg-slate-800 cursor-pointer"
@@ -418,9 +464,17 @@ export const ImportTranscriptModal: React.FC<ImportTranscriptModalProps> = ({
             <button
               type="button"
               data-testid="apply-imported-grades-btn"
-              disabled={!preview || editedCourses.length === 0}
+              disabled={
+                !preview ||
+                (editedCourses.length === 0 &&
+                  (!includeWithdrawnAndInProgress || preview.withdrawn_or_inprogress.length === 0))
+              }
               onClick={() => {
-                onApply(editedCourses, 'OVERWRITE');
+                const payload =
+                  includeWithdrawnAndInProgress && preview
+                    ? [...editedCourses, ...preview.withdrawn_or_inprogress]
+                    : editedCourses;
+                onApply(payload, 'OVERWRITE');
                 onClose();
               }}
               className="px-5 py-2.5 rounded-xl bg-[#034EA2] hover:bg-[#023e82] text-white text-xs sm:text-sm font-bold shadow-md disabled:opacity-40 cursor-pointer"

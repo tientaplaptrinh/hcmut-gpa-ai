@@ -239,6 +239,27 @@ test.describe('BK-GPA & Optimal Study Roadmap AI — Full HCMUT Student Journey'
     await expect(page.getByText(/Khoa học Máy tính \(K2025\)/)).toBeVisible();
     await expect(page.getByTestId('roadmap-comparison-panel')).toHaveCount(0);
 
+    // 5. Real MyBK paste with "Rút môn" + "Học cải thiện" + trailing 4.0-scale GPA
+    await page.getByTestId('open-import-modal-btn').click();
+    await page.getByTestId('mybk-paste-textarea').fill(
+      [
+        'Học kỳ 1 Năm học 2024 - 2025',
+        'STT\tMã MH\tTên môn học\tNhóm\tSố TC\tĐiểm thành phần\tĐiểm thi\tĐiểm tổng kết\tĐiểm chữ\tĐiểm hệ 4',
+        '1\tMT1003\tGiải tích 1\tL01\t4.0\t7.5\t4.0\t5.0\tD+\t1.5',
+        '2\tMT1005\tGiải tích 2\tCC01\t4\t--\t--\tRút môn\tRút môn\t--',
+        'Học kỳ 2 Năm học 2024 - 2025',
+        '1\tMT1003\tGiải tích 1\tL02\t4\t9.0\t8.5\t8.7\tA\t4.0',
+      ].join('\n')
+    );
+    await page.getByTestId('parse-mybk-btn').click();
+    await expect(page.getByTestId('import-preview-section')).toBeVisible();
+    await expect(page.getByTestId('preview-gpa-4')).toHaveText('4.00');
+    await expect(page.getByTestId('preview-retake-count')).toContainText('1');
+    await expect(page.getByTestId('preview-withdrawn-section')).toContainText('MT1005');
+    await page.getByTestId('apply-imported-grades-btn').click();
+    await expect(page.getByTestId('live-gpa-4')).toHaveText('4.00');
+    await expect(page.getByText(/Rút môn \(RT\) • Không tính GPA/)).toBeVisible();
+
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

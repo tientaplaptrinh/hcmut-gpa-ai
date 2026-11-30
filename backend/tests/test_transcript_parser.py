@@ -108,3 +108,63 @@ def test_csv_and_xlsx_upload_and_fuzzy_matching():
     assert xlsx_map["MT1007"].gpa_4 == 4.0
     assert xlsx_map["SP1031"].status == "FAIL_SPECIAL"
     assert xlsx_map["SP1031"].gpa_4 == 0.0
+
+
+def test_real_mybk_portal_formats_withdrawn_and_retake_highest_grade():
+    curr = load_curriculum("7520201", "K2025")
+
+    # 1) Header-mapped table with Điểm thành phần + Điểm hệ 4 trailing + Rút môn + 4.0 credits + retake across 3 attempts (5.0 -> RT -> 8.5)
+    real_mybk_text = """
+    Học kỳ 1 Năm học 2024 - 2025
+    STT\tMã MH\tTên môn học\tNhóm\tSố TC\tĐiểm thành phần\tĐiểm thi\tĐiểm tổng kết\tĐiểm chữ\tĐiểm hệ 4
+    1\tMT1003\tGiải tích 1\tL01\t4.0\t7.5\t4.0\t5.0\tD+\t1.5
+    2\tMT1007\tĐại số tuyến tính\tL02\t3\t8.5\t8.0\t8.2\tB+\t3.5
+    3\tPH1003\tVật lý 1\tCC01\t4\t--\t--\tRút môn\tRút môn\t--
+
+    Học kỳ 2 Năm học 2024 - 2025
+    1\tMT1003\tGiải tích 1\tL01\t4\t--\t--\tRT\tRT\t--
+    2\tSP1031\tTriết học Mác - Lênin\tL01\t3\t7.0\t8.0\t7.6\tB\t3.0
+
+    Học kỳ 1 Năm học 2025 - 2026
+    1\tMT1003\tGiải tích 1\tL03\t4\t9.0\t8.5\t8.7\tA\t4.0
+    """
+    res = parse_mybk_text(real_mybk_text, curriculum=curr)
+    by_code = {c.course_code: c for c in res.parsed_courses}
+    wd_codes = {c.course_code for c in res.withdrawn_or_inprogress}
+
+    # PH1003 withdrawn ("Rút môn") must NOT count into GPA and stays in withdrawn_or_inprogress
+    assert "PH1003" not in by_code
+    assert "PH1003" in wd_codes
+
+    # MT1003 had D+ (5.0), RT, and A (8.7): keeps highest 8.7 (4.0) without counting RT or trailing 4.0-scale
+    assert by_code["MT1003"].score_10 == 8.7
+    assert by_code["MT1003"].gpa_4 == 4.0
+    assert by_code["MT1003"].retake_count >= 1
+    assert by_code["MT1007"].score_10 == 8.2
+    assert by_code["MT1007"].gpa_4 == 3.5
+
+    # Exact GPA = (4*4.0 + 3*3.5 + 3*3.0) / 10 = 35.5 / 10 = 3.55 (PH1003 RT excluded!)
+    assert res.preview_gpa.attempted_gpa_credits == 10
+    assert res.preview_gpa.gpa_4 == 3.55
+
+    # 2) Multi-line CSS-grid MyBK portal copy-paste without tabs
+    multiline_mybk = """
+    Học kỳ 20241
+    MT1003
+    Giải tích 1
+    L01
+    4
+    8.5
+    4.0
+    MT1005
+    Giải tích 2
+    4 TC
+    Rút môn
+    """
+    res_ml = parse_mybk_text(multiline_mybk, curriculum=curr)
+    ml_by_code = {c.course_code: c for c in res_ml.parsed_courses}
+    ml_wd = {c.course_code for c in res_ml.withdrawn_or_inprogress}
+    assert ml_by_code["MT1003"].score_10 == 8.5
+    assert ml_by_code["MT1003"].gpa_4 == 4.0
+    assert "MT1005" in ml_wd
+    assert res_ml.preview_gpa.attempted_gpa_credits == 4

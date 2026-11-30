@@ -146,7 +146,10 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
     if (!curriculum) return;
     try {
       const sample = await fetchSampleMybk(curriculum.major_code, curriculum.cohort);
-      onChangeCompletedCourses(sample.parsed.parsed_courses);
+      onChangeCompletedCourses([
+        ...sample.parsed.parsed_courses,
+        ...sample.parsed.withdrawn_or_inprogress,
+      ]);
       setRoadmapResult(null);
       setPinnedRetakes([]);
       setExcludedRetakes([]);
@@ -155,17 +158,31 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
     }
   };
 
-  const handleApplyImported = (
+  const handleApplyImported = async (
     imported: StudentCourseRecord[],
     mode: 'OVERWRITE' | 'MERGE'
   ) => {
-    if (mode === 'OVERWRITE') {
+    if (mode === 'OVERWRITE' || !curriculum) {
       onChangeCompletedCourses(imported);
     } else {
-      const mergedMap = new Map<string, StudentCourseRecord>();
-      completedCourses.forEach((c) => mergedMap.set(c.course_code.toUpperCase(), c));
-      imported.forEach((c) => mergedMap.set(c.course_code.toUpperCase(), c));
-      onChangeCompletedCourses(Array.from(mergedMap.values()));
+      // Combine all attempts and deduplicate retakes via backend so highest grade always wins
+      try {
+        const res = await calculateLiveGpa(curriculum.major_code, curriculum.cohort, [
+          ...completedCourses,
+          ...imported,
+        ]);
+        onChangeCompletedCourses(res.normalized_courses);
+      } catch {
+        const mergedMap = new Map<string, StudentCourseRecord>();
+        completedCourses.forEach((c) => mergedMap.set(c.course_code.toUpperCase(), c));
+        imported.forEach((c) => {
+          const prev = mergedMap.get(c.course_code.toUpperCase());
+          if (!prev || (c.gpa_4 ?? -1) >= (prev.gpa_4 ?? -1)) {
+            mergedMap.set(c.course_code.toUpperCase(), c);
+          }
+        });
+        onChangeCompletedCourses(Array.from(mergedMap.values()));
+      }
     }
     setRoadmapResult(null);
   };
@@ -553,7 +570,10 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
                       {semCourses.map((c) => {
                         const isPinned = pinnedRetakes.includes(c.course_code.toUpperCase());
-                        const canRetake = c.counts_for_gpa && (c.gpa_4 ?? 0) < 4.0;
+                        const canRetake =
+                          c.counts_for_gpa &&
+                          (c.status === 'NORMAL' || c.status === 'FAIL_SPECIAL') &&
+                          (c.gpa_4 ?? 0) < 4.0;
                         return (
                           <tr key={c.course_code} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                             <td className="py-2.5 px-4 font-bold text-[#034EA2] dark:text-sky-400">
@@ -599,17 +619,25 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
                             </td>
                             <td className="py-2.5 px-4">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                {!c.counts_for_gpa && (
+                                {c.status === 'WITHDRAWN' ? (
+                                  <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                    Rút môn (RT) • Không tính GPA
+                                  </span>
+                                ) : c.status === 'IN_PROGRESS' ? (
+                                  <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">
+                                    Chờ điểm (CH) • Không tính GPA
+                                  </span>
+                                ) : !c.counts_for_gpa ? (
                                   <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
                                     Không tính GPA
                                   </span>
-                                )}
+                                ) : null}
                                 {c.retake_count > 0 && (
                                   <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                                    Giữ điểm cao nhất ({c.retake_history.map((h) => h.letter_grade).join('→')})
+                                    Học cải thiện — Giữ điểm cao nhất ({c.retake_history.map((h) => h.letter_grade).join('→')})
                                   </span>
                                 )}
-                                {c.requires_min_c && !c.passed && (
+                                {c.requires_min_c && !c.passed && c.status !== 'WITHDRAWN' && c.status !== 'IN_PROGRESS' && (
                                   <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-rose-100 text-rose-800">
                                     Chưa đạt sàn C (≥ 5.5)
                                   </span>

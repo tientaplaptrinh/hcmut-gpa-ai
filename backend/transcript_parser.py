@@ -36,15 +36,28 @@ from backend.hcmut_gpa import (
     calculate_gpa_summary,
     deduplicate_retakes,
     normalize_course_record,
+    score10_to_grade,
     strip_accents,
 )
 
 
-COURSE_CODE_TOKEN_RE = re.compile(r"\b([A-Z]{2,3}\d{4})\b")
+COURSE_CODE_TOKEN_RE = re.compile(r"\b([A-Z]{2,4}\d{3,4})\b")
+CLASS_GROUP_TOKEN_RE = re.compile(r"^[A-Z]{1,3}\d{2}(?:[_\-]\d+)?$")
 SEMESTER_HEADER_RE = re.compile(
-    r"(?:hoc\s*ky|hk)\s*([0-9]{1,3})(?:\s*[-/–]\s*(?:nam\s*hoc\s*)?([0-9]{4}\s*[-–/]\s*[0-9]{4}|[0-9]{4}))?",
+    r"(?:hoc\s*ky|hk)\s*[:\-]?\s*([0-9]{1,5})(?:(?:\s*[-/–,:]\s*|\s+)(?:nam\s*hoc\s*[:\-]?\s*)?([0-9]{4}\s*[-–/]\s*[0-9]{4}|[0-9]{4}))?",
     re.IGNORECASE,
 )
+
+# Vietnamese portal phrase mapping -> canonical HCMUT special codes
+VIETNAMESE_STATUS_PHRASES: list[tuple[tuple[str, ...], str]] = [
+    (("rut mon", "rut hoc phan", "rut hp", "da rut"), "RT"),
+    (("vang thi", "vang mat"), "VT"),
+    (("cam thi",), "CT"),
+    (("khong dat",), "KD"),
+    (("mien thi", "mien hoc"), "MT"),
+    (("bao luu",), "BL"),
+    (("chua co diem", "cho diem", "chua thi", "dang hoc"), "CH"),
+]
 
 # PII patterns stripped in memory
 PII_PATTERNS = [
@@ -110,29 +123,71 @@ def sanitize_pii_in_memory(text: str) -> tuple[str, int]:
     return "\n".join(cleaned_lines), stripped_count
 
 
+def normalize_special_status_token(raw_tok: str) -> str:
+    """Normalize Vietnamese MyBK portal phrases & special tokens to canonical codes (RT/VT/CT/KD/MT/BL/DT/CH)."""
+    t = (raw_tok or "").strip()
+    if not t:
+        return ""
+    up = t.upper().rstrip("*.,;:")
+    if up in ALL_SPECIAL_TOKENS:
+        return up
+    norm = strip_accents(t).lower().strip()
+    for phrases, code in VIETNAMESE_STATUS_PHRASES:
+        if any(p in norm for p in phrases):
+            return code
+    if norm in ("rut", "w"):
+        return "RT"
+    if norm in ("mien",):
+        return "MT"
+    if norm in ("dat", "pass", "passed"):
+        return "DT"
+    if norm in ("chua co",):
+        return "CH"
+    return up
+
+
 def parse_float_score(token: str) -> Optional[float]:
-    t = token.strip().replace(",", ".")
+    t = token.strip().rstrip("*").replace(",", ".")
     if not re.match(r"^\d{1,2}(?:\.\d{1,2})?$", t):
         return None
     val = float(t)
     return val if 0.0 <= val <= 10.0 else None
 
 
+def _parse_credits_token(token: str) -> Optional[int]:
+    t = re.sub(r"\s*(?:tc|tin\s*chi|credits?)\s*$", "", token.strip(), flags=re.IGNORECASE).replace(",", ".")
+    if re.match(r"^\d{1,2}(?:\.0+)?$", t):
+        val = int(float(t))
+        if 0 <= val <= 15:
+            return val
+    return None
+
+
 def detect_semester_banner(line: str) -> Optional[str]:
     norm = strip_accents(line).strip()
     if COURSE_CODE_TOKEN_RE.search(line.upper()):
         return None
+    # Handle "Năm học 2024 - 2025 - Học kỳ 1" or "Học kỳ 1 Năm học 2024 - 2025"
+    yr_first = re.search(
+        r"nam\s*hoc\s*([0-9]{4}\s*[-–/]\s*[0-9]{4})\s*[-/–,:]?\s*(?:hoc\s*ky|hk)\s*([0-9]{1,3})",
+        norm,
+        re.IGNORECASE,
+    )
+    if yr_first:
+        yr = yr_first.group(1).replace(" ", "")
+        hk = yr_first.group(2)
+        return f"HK{hk} ({yr})"
     m = SEMESTER_HEADER_RE.search(norm)
     if m:
         hk = m.group(1)
         yr = (m.group(2) or "").replace(" ", "")
-        if len(hk) == 3 and hk.isdigit():
+        if len(hk) >= 3 and hk.isdigit():
             return f"HK{hk}"
         if yr:
             return f"HK{hk} ({yr})"
         return f"HK{hk}"
     # Also support compact semester codes like "20241", "HK241", "231", "232", "241", "242"
-    m2 = re.match(r"^(?:hoc\s*ky\s*)?(2[0-6][1-3]|202[0-6][1-3])$", norm, re.IGNORECASE)
+    m2 = re.match(r"^(?:hoc\s*ky\s*[:\-]?\s*)?(?:hk)?(2[0-6][1-3]|202[0-6][1-3])$", norm, re.IGNORECASE)
     if m2:
         return f"HK{m2.group(1)}"
     return None
@@ -269,16 +324,16 @@ def parse_single_mybk_line(line: str, current_semester: Optional[str]) -> Option
     if not after_cols:
         return None
 
-    # First non-numeric column after code is course name (skipping group code like "L01" / "CC01" if after name)
+    # First non-numeric column after code is course name (skipping group code like "L01" / "CC01" / "L01_1")
     name_parts: list[str] = []
     idx = 0
     while idx < len(after_cols):
         tok = after_cols[idx]
-        # Stop when hitting integer credits (0..15)
-        if re.match(r"^\d{1,2}$", tok) and int(tok) <= 15 and name_parts:
+        # Stop when hitting credits (e.g. 4, 4.0, 4 TC)
+        if _parse_credits_token(tok) is not None and name_parts:
             break
-        # Ignore class group codes like L01, DT01 if name already captured
-        if name_parts and re.match(r"^[A-Z]{1,3}\d{2}$", tok.upper()):
+        # Ignore class group codes like L01, DT01, L01_1 if name already captured
+        if name_parts and CLASS_GROUP_TOKEN_RE.match(tok.upper()):
             idx += 1
             continue
         if not re.match(r"^\d{1,2}(?:[.,]\d{1,2})?$", tok):
@@ -308,8 +363,11 @@ def _parse_tokens_after_code(
     idx = 0
     while idx < len(tokens):
         t = tokens[idx]
-        if re.match(r"^\d{1,2}$", t) and int(t) <= 15 and name_tokens:
+        if _parse_credits_token(t) is not None and name_tokens:
             break
+        if name_tokens and CLASS_GROUP_TOKEN_RE.match(t.upper()):
+            idx += 1
+            continue
         name_tokens.append(t)
         idx += 1
     if not name_tokens:
@@ -338,15 +396,16 @@ def _extract_credits_and_grade(
             status="IN_PROGRESS",
         )
 
-    # Filter out group codes like L01, TN02
-    filtered = [t for t in tail_tokens if not re.match(r"^[A-Z]{1,3}\d{2}$", t.upper())]
+    # Filter out group codes like L01, TN02, L01_1
+    filtered = [t for t in tail_tokens if not CLASS_GROUP_TOKEN_RE.match(t.upper())]
     if not filtered:
         filtered = tail_tokens
 
     credits = 3
     rest = filtered
-    if re.match(r"^\d{1,2}$", filtered[0]) and int(filtered[0]) <= 15:
-        credits = int(filtered[0])
+    parsed_cred = _parse_credits_token(filtered[0])
+    if parsed_cred is not None:
+        credits = parsed_cred
         rest = filtered[1:]
 
     if not rest:
@@ -359,9 +418,45 @@ def _extract_credits_and_grade(
             status="IN_PROGRESS",
         )
 
-    # Inspect from the right end: MyBK puts [component scores...] [final_score_10] [letter_grade / special_code]
-    last_up = rest[-1].strip().upper()
+    # Normalize multi-word Vietnamese status phrases joined in tail (e.g. "Rút môn", "Vắng thi", "Chưa có điểm")
+    joined_tail_norm = normalize_special_status_token(" ".join(rest))
+    if joined_tail_norm in WITHDRAWN_CODES:
+        return StudentCourseRecord(
+            course_code=course_code,
+            course_name=course_name,
+            credits=credits,
+            semester=semester,
+            letter_grade="RT",
+            status="WITHDRAWN",
+            counts_for_gpa=False,
+        )
+    if joined_tail_norm in FAIL_SPECIAL_CODES:
+        return StudentCourseRecord(
+            course_code=course_code,
+            course_name=course_name,
+            credits=credits,
+            semester=semester,
+            score_10=0.0,
+            letter_grade=joined_tail_norm,
+            gpa_4=0.0,
+            status="FAIL_SPECIAL",
+        )
+    if joined_tail_norm in EXEMPT_PASS_CODES:
+        return StudentCourseRecord(
+            course_code=course_code,
+            course_name=course_name,
+            credits=credits,
+            semester=semester,
+            letter_grade=joined_tail_norm,
+            status="EXEMPT_PASS",
+            counts_for_gpa=False,
+        )
+
+    # Inspect from the right end: MyBK puts [component scores...] [final_score_10] [letter_grade / special_code] [optional gpa_4]
+    last_up = normalize_special_status_token(rest[-1])
+    second_last_up = normalize_special_status_token(rest[-2]) if len(rest) >= 2 else ""
     second_last_score = parse_float_score(rest[-2]) if len(rest) >= 2 else None
+    third_last_score = parse_float_score(rest[-3]) if len(rest) >= 3 else None
     last_score = parse_float_score(rest[-1])
 
     letter_grade: Optional[str] = None
@@ -399,7 +494,6 @@ def _extract_credits_and_grade(
             counts_for_gpa=False,
         )
     if last_up in IN_PROGRESS_CODES:
-        # Check if an earlier token was a special code or if all are '-' / 'CH'
         return StudentCourseRecord(
             course_code=course_code,
             course_name=course_name,
@@ -414,14 +508,26 @@ def _extract_credits_and_grade(
         letter_grade = last_up
         if second_last_score is not None:
             score_10 = second_last_score
+    elif last_score is not None and second_last_up in LETTER_TO_GPA4 and last_score <= 4.0 + 1e-9:
+        # Row ended with [score_10] [letter_grade] [gpa_4], e.g. "8,2 B+ 3,5"
+        letter_grade = second_last_up
+        if third_last_score is not None:
+            score_10 = third_last_score
     elif last_score is not None:
-        # Check if second-last was a 10-point score and last_score is 4.0-scale (e.g. "8.5  4.0")
-        # In MyBK copy-paste without letter column, last numeric column is final 10-point score!
-        score_10 = last_score
+        # Check if row ended with [score_10] [gpa_4], e.g. "8.5 4.0" (4.0-scale GPA without letter column)
+        if (
+            second_last_score is not None
+            and second_last_score > last_score + 0.5
+            and last_score in (0.0, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0)
+            and abs(score10_to_grade(second_last_score)[1] - last_score) < 1e-6
+        ):
+            score_10 = second_last_score
+        else:
+            score_10 = last_score
     else:
         # Scan any token from right to left for valid score or special status
         for tok in reversed(rest):
-            tup = tok.upper()
+            tup = normalize_special_status_token(tok)
             if tup in FAIL_SPECIAL_CODES:
                 return StudentCourseRecord(
                     course_code=course_code,
@@ -522,27 +628,177 @@ def finalize_parsed_records(
     )
 
 
+def _coalesce_multiline_mybk_blocks(lines: list[str]) -> list[str]:
+    """Join multi-line cell blocks produced when copying from modern CSS-grid tables on mybk.hcmut.edu.vn."""
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        cur = lines[i].strip()
+        if not cur:
+            i += 1
+            continue
+        if detect_semester_banner(cur) or is_ignored_line(cur):
+            out.append(cur)
+            i += 1
+            continue
+
+        # Check if line has tabs/pipes already (standard single-line table row)
+        has_delim = ("\t" in cur) or ("|" in cur) or bool(re.search(r"\s{2,}", cur))
+        m_code = COURSE_CODE_TOKEN_RE.search(cur.upper())
+        # If line starts with / contains course code WITHOUT score/status/credits on the same line, coalesce following cell lines
+        if m_code and not has_delim and len(cur.split()) <= 5 and not parse_float_score(cur.split()[-1]):
+            block = [cur]
+            j = i + 1
+            while j < n and len(block) < 10:
+                nxt = lines[j].strip()
+                if not nxt:
+                    j += 1
+                    continue
+                if detect_semester_banner(nxt) or is_ignored_line(nxt):
+                    break
+                if COURSE_CODE_TOKEN_RE.search(nxt.upper()):
+                    break
+                # Stop if next line is an isolated STT sequence number followed by a course code
+                if re.match(r"^\d{1,2}$", nxt) and j + 1 < n and COURSE_CODE_TOKEN_RE.search(lines[j + 1].upper()):
+                    break
+                block.append(nxt)
+                j += 1
+            out.append("\t".join(block))
+            i = j
+            continue
+
+        out.append(cur)
+        i += 1
+    return out
+
+
+def _parse_header_mapped_row(
+    cols: list[str],
+    header_map: dict[str, int],
+    current_semester: Optional[str],
+) -> Optional[StudentCourseRecord]:
+    """Parse a delimited row using the detected MyBK header column positions."""
+    if not cols or max(header_map.values(), default=0) >= len(cols) + 2:
+        return None
+    code_col = header_map.get("course_code")
+    if code_col is None or code_col >= len(cols):
+        return None
+    m_code = COURSE_CODE_TOKEN_RE.search(cols[code_col].upper())
+    if not m_code:
+        return None
+    code = m_code.group(1)
+
+    name_col = header_map.get("course_name")
+    name = cols[name_col].strip() if name_col is not None and name_col < len(cols) else ""
+    if not name:
+        rem = re.sub(r"^.*?\b" + re.escape(code) + r"\b[\s\-–:]*", "", cols[code_col], flags=re.IGNORECASE).strip()
+        name = rem
+
+    cred_col = header_map.get("credits")
+    credits = 3
+    if cred_col is not None and cred_col < len(cols):
+        pc = _parse_credits_token(cols[cred_col])
+        if pc is not None:
+            credits = pc
+
+    sem_col = header_map.get("semester")
+    row_sem = current_semester
+    if sem_col is not None and sem_col < len(cols) and cols[sem_col].strip():
+        row_sem = cols[sem_col].strip()
+
+    s10_col = header_map.get("score_10")
+    lg_col = header_map.get("letter_grade")
+    if s10_col is not None and s10_col >= len(cols) and (lg_col is None or lg_col >= len(cols)):
+        # Row has fewer columns than header (collapsed/missing cells) -> fall back to flexible token parser
+        return None
+    raw_s10 = cols[s10_col].strip() if s10_col is not None and s10_col < len(cols) else ""
+    raw_lg = cols[lg_col].strip() if lg_col is not None and lg_col < len(cols) else ""
+    if not raw_s10 and not raw_lg and s10_col is not None:
+        return None
+
+    norm_s10_status = normalize_special_status_token(raw_s10)
+    norm_lg_status = normalize_special_status_token(raw_lg)
+    score_10 = parse_float_score(raw_s10) if raw_s10 else None
+    if score_10 is None and norm_s10_status in ALL_SPECIAL_TOKENS and not raw_lg:
+        norm_lg_status = norm_s10_status
+    elif norm_lg_status in ALL_SPECIAL_TOKENS:
+        pass
+    elif raw_lg:
+        norm_lg_status = normalize_special_status_token(raw_lg)
+
+    if norm_lg_status in FAIL_SPECIAL_CODES:
+        return StudentCourseRecord(
+            course_code=code, course_name=name, credits=credits, semester=row_sem,
+            score_10=0.0, letter_grade=norm_lg_status, gpa_4=0.0, status="FAIL_SPECIAL",
+        )
+    if norm_lg_status in EXEMPT_PASS_CODES:
+        return StudentCourseRecord(
+            course_code=code, course_name=name, credits=credits, semester=row_sem,
+            letter_grade=norm_lg_status, status="EXEMPT_PASS", counts_for_gpa=False,
+        )
+    if norm_lg_status in WITHDRAWN_CODES:
+        return StudentCourseRecord(
+            course_code=code, course_name=name, credits=credits, semester=row_sem,
+            letter_grade="RT", status="WITHDRAWN", counts_for_gpa=False,
+        )
+    if score_10 is None and (not norm_lg_status or norm_lg_status in IN_PROGRESS_CODES):
+        return StudentCourseRecord(
+            course_code=code, course_name=name, credits=credits, semester=row_sem,
+            letter_grade="CH", status="IN_PROGRESS", counts_for_gpa=False,
+        )
+
+    valid_lg = norm_lg_status if norm_lg_status in LETTER_TO_GPA4 else None
+    return StudentCourseRecord(
+        course_code=code,
+        course_name=name,
+        credits=credits,
+        semester=row_sem,
+        score_10=score_10,
+        letter_grade=valid_lg,
+        status="NORMAL",
+    )
+
+
 def parse_mybk_text(
     raw_text: str,
     curriculum: Optional[CurriculumSchema] = None,
 ) -> TranscriptParseResponse:
     """Parse raw text copied from mybk.hcmut.edu.vn."""
-    sanitized_text, pii_count = sanitize_pii_in_memory(raw_text or "")
+    cleaned_raw = (raw_text or "").replace("\u00a0", " ").replace("\u200b", "")
+    sanitized_text, pii_count = sanitize_pii_in_memory(cleaned_raw)
     warnings: list[str] = []
     if pii_count > 0:
         warnings.append(f"Bảo mật: Đã tự động ẩn {pii_count} thông tin định danh cá nhân (MSSV/Họ tên/Email) trên bộ nhớ RAM.")
 
     current_semester: Optional[str] = None
+    active_header_map: Optional[dict[str, int]] = None
     raw_records: list[StudentCourseRecord] = []
 
-    for line in sanitized_text.splitlines():
+    coalesced_lines = _coalesce_multiline_mybk_blocks(sanitized_text.splitlines())
+
+    for line in coalesced_lines:
         sem_banner = detect_semester_banner(line)
         if sem_banner:
             current_semester = sem_banner
             continue
+
+        # Detect MyBK table header row for exact column-position parsing
+        cols = [c.strip() for c in re.split(r"\t+|\s*\|\s*|\s{2,}", line.strip()) if c.strip()]
+        if cols and not COURSE_CODE_TOKEN_RE.search(line.upper()):
+            cand_map = detect_column_mapping(cols)
+            if cand_map is not None:
+                active_header_map = cand_map
+                continue
+
         if is_ignored_line(line):
             continue
-        rec = parse_single_mybk_line(line, current_semester)
+
+        rec: Optional[StudentCourseRecord] = None
+        if active_header_map and len(cols) >= 3:
+            rec = _parse_header_mapped_row(cols, active_header_map, current_semester)
+        if rec is None:
+            rec = parse_single_mybk_line(line, current_semester)
         if rec is not None:
             raw_records.append(rec)
 
@@ -553,24 +809,34 @@ def parse_mybk_text(
 
 
 HEADER_ALIASES: dict[str, tuple[str, ...]] = {
-    "course_code": ("ma mh", "ma mon", "ma hoc phan", "course code", "subject code", "code", "mamh"),
-    "course_name": ("ten mh", "ten mon", "ten mon hoc", "ten hoc phan", "course name", "subject name", "name"),
-    "credits": ("tin chi", "so tc", "so tin chi", "tc", "credits", "credit"),
-    "semester": ("hoc ky", "hk", "nam hoc", "semester", "term"),
-    "score_10": ("diem tk", "diem tong ket", "diem he 10", "diem so", "diem 10", "final score", "score", "diem"),
-    "letter_grade": ("diem chu", "xep loai", "letter grade", "letter", "grade", "trang thai"),
+    "course_code": ("ma mh", "ma mon hoc", "ma mon", "ma hoc phan", "course code", "subject code", "mamh", "code"),
+    "course_name": ("ten mon hoc", "ten hoc phan", "ten mh", "ten mon", "course name", "subject name", "name"),
+    "credits": ("so tin chi", "so tc", "tin chi", "credits", "credit", "tc"),
+    "semester": ("hoc ky", "nam hoc", "semester", "term", "hk"),
+    "score_10": ("diem tong ket", "diem tk", "diem he 10", "diem trung binh mon", "diem 10", "tong ket", "final score", "diem so", "score", "diem"),
+    "letter_grade": ("diem chu", "xep loai", "letter grade", "letter", "trang thai", "ket qua", "grade"),
 }
+
+COMPONENT_SCORE_HEADERS = ("diem thanh phan", "diem kt", "diem thi", "diem gk", "diem bt", "diem btl", "diem tn", "diem he 4")
 
 
 def detect_column_mapping(row_cells: list[str]) -> Optional[dict[str, int]]:
     norm_cells = [strip_accents(str(c or "")).lower().strip() for c in row_cells]
     mapping: dict[str, int] = {}
     for field, aliases in HEADER_ALIASES.items():
-        for idx, cell in enumerate(norm_cells):
-            if not cell or idx in mapping.values():
-                continue
-            if any(cell == al or cell.startswith(al + " ") or al in cell for al in aliases):
-                mapping[field] = idx
+        found = False
+        # Match most specific alias first across all columns
+        for al in aliases:
+            for idx, cell in enumerate(norm_cells):
+                if not cell or idx in mapping.values():
+                    continue
+                if field == "score_10" and any(ch in cell for ch in COMPONENT_SCORE_HEADERS):
+                    continue
+                if cell == al or cell.startswith(al + " ") or (len(al) >= 4 and al in cell):
+                    mapping[field] = idx
+                    found = True
+                    break
+            if found:
                 break
     # Valid header must identify at least course_code or course_name, plus score_10 or letter_grade
     if ("course_code" in mapping or "course_name" in mapping) and (
@@ -651,12 +917,13 @@ def parse_tabular_rows(
         credits = int(float(raw_cred)) if re.match(r"^\d+(?:\.\d+)?$", raw_cred) else 3
         sem = get_col("semester") or None
         raw_s10 = get_col("score_10")
-        raw_lg = get_col("letter_grade").upper()
+        raw_lg = normalize_special_status_token(get_col("letter_grade"))
 
-        # Sometimes special status (MT, VT, RT, CH) or letter grade is typed directly inside score_10 column
+        # Sometimes special status (MT, VT, RT, CH, Rút môn) or letter grade is typed directly inside score_10 column
         score_10 = parse_float_score(raw_s10) if raw_s10 else None
-        if score_10 is None and raw_s10.upper() in ALL_SPECIAL_TOKENS and not raw_lg:
-            raw_lg = raw_s10.upper()
+        norm_s10 = normalize_special_status_token(raw_s10)
+        if score_10 is None and norm_s10 in ALL_SPECIAL_TOKENS and not raw_lg:
+            raw_lg = norm_s10
 
         status = "NORMAL"
         counts_gpa = True
