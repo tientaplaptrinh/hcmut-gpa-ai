@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   ClipboardPaste,
@@ -11,6 +11,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import {
+  calculateLiveGpa,
   fetchSampleMybk,
   parseMybkText,
   parseTranscriptFile,
@@ -46,6 +47,12 @@ export const ImportTranscriptModal: React.FC<ImportTranscriptModalProps> = ({
   const [preview, setPreview] = useState<TranscriptParseResponse | null>(null);
   const [editedCourses, setEditedCourses] = useState<StudentCourseRecord[]>([]);
   const [includeWithdrawnAndInProgress, setIncludeWithdrawnAndInProgress] = useState<boolean>(true);
+
+  useEffect(() => {
+    setPreview(null);
+    setEditedCourses([]);
+    setError(null);
+  }, [majorCode, cohort]);
 
   if (!isOpen) return null;
 
@@ -95,29 +102,40 @@ export const ImportTranscriptModal: React.FC<ImportTranscriptModalProps> = ({
       setError(err instanceof Error ? err.message : 'Lỗi đọc file Excel/CSV.');
     } finally {
       setLoading(false);
+      e.target.value = '';
     }
   };
 
-  const handleRemapCourse = (idx: number, targetCode: string) => {
+  const handleRemapCourse = async (idx: number, targetCode: string) => {
     const target = curriculumCourses.find((c) => c.course_code === targetCode);
     if (!target) return;
-    setEditedCourses((prev) =>
-      prev.map((item, i) =>
-        i === idx
-          ? {
-              ...item,
-              course_code: target.course_code,
-              course_name: target.course_name,
-              credits: target.credits,
-              is_elective: target.is_elective,
-              counts_for_gpa: target.counts_for_gpa,
-              requires_min_c: target.requires_min_c,
-              match_tier: 'MANUAL',
-              matched_curriculum_code: target.course_code,
-            }
-          : item
-      )
+    const nextCourses = editedCourses.map((item, i) =>
+      i === idx
+        ? {
+            ...item,
+            course_code: target.course_code,
+            course_name: target.course_name,
+            credits: target.credits,
+            is_elective: target.is_elective,
+            counts_for_gpa: target.counts_for_gpa,
+            requires_min_c: target.requires_min_c,
+            match_tier: 'MANUAL' as const,
+            matched_curriculum_code: target.course_code,
+          }
+        : item
     );
+    setEditedCourses(nextCourses);
+    try {
+      const updatedGpa = await calculateLiveGpa(majorCode, cohort, nextCourses);
+      setEditedCourses(
+        updatedGpa.normalized_courses.filter(
+          (c) => c.status !== 'WITHDRAWN' && c.status !== 'IN_PROGRESS'
+        )
+      );
+      setPreview((prev) => (prev ? { ...prev, preview_gpa: updatedGpa } : prev));
+    } catch {
+      // Keep local remapped list if live recalculation call fails
+    }
   };
 
   return (

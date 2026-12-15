@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ComposedChart,
   Bar,
@@ -75,6 +75,11 @@ export const DifficultyDashboard: React.FC<DifficultyDashboardProps> = ({
   const [expandedCodes, setExpandedCodes] = useState<Record<string, boolean>>({});
   const [adviceMap, setAdviceMap] = useState<Record<string, CourseStudyAdviceResponse>>({});
   const [loadingAdviceCode, setLoadingAdviceCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    setAdviceMap({});
+    setExpandedCodes({});
+  }, [data?.major_code, data?.cohort]);
 
   const toggleExpand = (code: string) => {
     setExpandedCodes((prev) => ({ ...prev, [code]: !prev[code] }));
@@ -339,7 +344,31 @@ export const DifficultyDashboard: React.FC<DifficultyDashboardProps> = ({
                 />
                 <Tooltip
                   cursor={{ strokeDasharray: '3 3' }}
-                  formatter={(value, name) => [String(value), String(name)]}
+                  content={({ active, payload }) => {
+                    if (!active || !payload || !payload.length) return null;
+                    const d = payload[0]?.payload as {
+                      course_code: string;
+                      course_name: string;
+                      credits: number;
+                      difficulty: number;
+                      semester: number;
+                      tier: DifficultyTier;
+                    };
+                    if (!d) return null;
+                    return (
+                      <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg text-xs space-y-0.5 max-w-60">
+                        <div className="font-extrabold text-[#034EA2] dark:text-sky-400">
+                          {d.course_code} — HK{d.semester}
+                        </div>
+                        <div className="font-semibold text-slate-900 dark:text-white">
+                          {d.course_name}
+                        </div>
+                        <div className="text-slate-600 dark:text-slate-300">
+                          {d.credits} TC • Độ khó: <strong>{d.difficulty.toFixed(1)}/10</strong> ({d.tier})
+                        </div>
+                      </div>
+                    );
+                  }}
                 />
                 <Scatter name="Học phần" data={scatterData}>
                   {scatterData.map((entry, idx) => (
@@ -571,7 +600,12 @@ export const DifficultyDashboard: React.FC<DifficultyDashboardProps> = ({
                                         <button
                                           key={pr}
                                           type="button"
-                                          onClick={() => setSearch(pr)}
+                                          onClick={() => {
+                                            setBlockFilter('ALL');
+                                            setTierFilter('ALL');
+                                            setSemesterFilter('ALL');
+                                            setSearch(pr);
+                                          }}
                                           title={`Lọc để xem môn ${pr}`}
                                           className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-xs font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer"
                                         >

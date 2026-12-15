@@ -720,8 +720,14 @@ def optimize_study_roadmap(
         user_difficulty_overrides=request.user_difficulty_overrides,
     )
 
-    pinned_set = {c.strip().upper() for c in request.pinned_retakes if c.strip()}
+    eligible_retake_codes = {
+        c.course_code.upper() for c in prob.completed_gpa if float(c.gpa_4 or 0.0) < 4.0 - 1e-9
+    }
+    pinned_set = {c.strip().upper() for c in request.pinned_retakes if c.strip()} & eligible_retake_codes
     excluded_set = {c.strip().upper() for c in request.excluded_retakes if c.strip()} - pinned_set
+    failed_compulsory_codes = [
+        c.course_code for c in prob.completed_gpa if not c.passed and not c.is_elective
+    ]
 
     # Compute GPA ceilings
     max_pts_forward = prob.base_points_4 + prob.remaining_credits * 4.0
@@ -769,6 +775,11 @@ def optimize_study_roadmap(
             f"(cần đạt A/B+ ở {plan_a.hard_courses_requiring_a_or_bplus} môn khó độ khó ≥ 7.5, "
             f"trong đó {plan_a.hard_courses_requiring_a} môn khó bắt buộc đạt A)."
         )
+        if failed_compulsory_codes:
+            plan_a.strategic_advice_vi += (
+                f" Lưu ý tốt nghiệp: Bạn vẫn còn {len(failed_compulsory_codes)} môn bắt buộc chưa đạt "
+                f"({', '.join(failed_compulsory_codes[:3])}) bắt buộc phải học lại để đủ điều kiện ra trường."
+            )
 
     # 2. Strategy B: AI Optimal Hybrid (respects user max_retake_courses & interactive exclusions/pins)
     hybrid_max_retakes = (

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { X, Calculator, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { NumericDraftInput } from './NumericDraftInput';
 
 interface ExamTargetModalProps {
   courseCode: string;
@@ -119,31 +120,32 @@ export const ExamTargetModal: React.FC<ExamTargetModalProps> = ({
                     <span>{weights[item.key]}%</span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <input
-                      type="number"
+                    <NumericDraftInput
                       min={0}
                       max={10}
                       step={0.1}
+                      decimals={1}
+                      aria-label={`Điểm ${item.label}`}
                       value={scores[item.key]}
-                      onChange={(e) =>
+                      onCommit={(val) =>
                         setScores((s) => ({
                           ...s,
-                          [item.key]: Math.max(0, Math.min(10, parseFloat(e.target.value) || 0)),
+                          [item.key]: val,
                         }))
                       }
                       className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 font-bold text-center"
                     />
-                    <input
-                      type="number"
+                    <NumericDraftInput
                       min={0}
                       max={80}
                       step={5}
-                      value={weights[item.key]}
+                      decimals={0}
                       aria-label={`Trọng số ${item.label}`}
-                      onChange={(e) =>
+                      value={weights[item.key]}
+                      onCommit={(val) =>
                         setWeights((w) => ({
                           ...w,
-                          [item.key]: Math.max(0, Math.min(100, parseInt(e.target.value || '0', 10))),
+                          [item.key]: Math.round(val),
                         }))
                       }
                       className="w-16 px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs text-center"
@@ -157,16 +159,17 @@ export const ExamTargetModal: React.FC<ExamTargetModalProps> = ({
               <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
                 Trọng số Thi Cuối kỳ (%)
               </div>
-              <input
-                type="number"
+              <NumericDraftInput
                 min={10}
                 max={100}
                 step={5}
+                decimals={0}
+                aria-label="Trọng số Thi Cuối kỳ"
                 value={weights.ck}
-                onChange={(e) =>
+                onCommit={(val) =>
                   setWeights((w) => ({
                     ...w,
-                    ck: Math.max(0, Math.min(100, parseInt(e.target.value || '0', 10))),
+                    ck: Math.round(val),
                   }))
                 }
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 font-bold text-center"
@@ -181,23 +184,33 @@ export const ExamTargetModal: React.FC<ExamTargetModalProps> = ({
 
           <div
             className={`p-4 rounded-xl border-2 flex items-center justify-between ${
-              calc.feasible
+              !calc.valid
+                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800'
+                : calc.feasible
                 ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800'
                 : 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800'
             }`}
           >
             <div className="flex items-center gap-2.5">
-              {calc.feasible ? (
+              {calc.valid && calc.feasible ? (
                 <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400 shrink-0" />
               ) : (
-                <AlertTriangle className="w-6 h-6 text-rose-600 dark:text-rose-400 shrink-0" />
+                <AlertTriangle
+                  className={`w-6 h-6 shrink-0 ${
+                    !calc.valid
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                />
               )}
               <div>
                 <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
                   Điểm Thi Cuối kỳ (CK) tối thiểu cần đạt:
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  {calc.feasible
+                  {!calc.valid
+                    ? `Hãy chỉnh tổng 4 trọng số về đúng 100% (hiện tại: ${calc.totalW ?? 0}%).`
+                    : calc.feasible
                     ? 'Hoàn toàn khả thi nếu ôn tập đúng lộ trình.'
                     : 'Vượt quá 10.0 điểm CK — hãy cân nhắc hạ mục tiêu môn này hoặc học cải thiện môn nhẹ khác.'}
                 </div>
@@ -205,12 +218,14 @@ export const ExamTargetModal: React.FC<ExamTargetModalProps> = ({
             </div>
             <div
               className={`text-2xl font-extrabold ${
-                calc.feasible
+                !calc.valid
+                  ? 'text-amber-700 dark:text-amber-300'
+                  : calc.feasible
                   ? 'text-emerald-700 dark:text-emerald-300'
                   : 'text-rose-700 dark:text-rose-300'
               }`}
             >
-              {calc.neededCk.toFixed(1)}
+              {calc.valid ? calc.neededCk.toFixed(1) : '—'}
             </div>
           </div>
         </div>

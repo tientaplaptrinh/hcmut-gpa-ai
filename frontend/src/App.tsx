@@ -67,6 +67,7 @@ export const App: React.FC = () => {
   const [difficultyData, setDifficultyData] =
     useState<DifficultyDashboardResponse | null>(null);
   const [loadingCurr, setLoadingCurr] = useState<boolean>(false);
+  const [globalError, setGlobalError] = useState<string | null>(null);
 
   const profileKey = `${STORAGE_PREFIX}_${majorCode}_${cohort}`;
   const hydratedProfileRef = useRef<string>(profileKey);
@@ -93,8 +94,14 @@ export const App: React.FC = () => {
   // Load major catalog once
   useEffect(() => {
     fetchMajors()
-      .then(setMajors)
-      .catch((err) => console.error('Failed to load majors:', err));
+      .then((res) => {
+        setMajors(res);
+        setGlobalError(null);
+      })
+      .catch((err) => {
+        console.error('Failed to load majors:', err);
+        setGlobalError('Không thể kết nối máy chủ tải danh mục ngành học HCMUT. Vui lòng thử tải lại.');
+      });
   }, []);
 
   // Reload scoped localStorage cleanly when (majorCode, cohort) changes without overwriting new profile
@@ -133,9 +140,17 @@ export const App: React.FC = () => {
     setLoadingCurr(true);
     fetchCurriculum(majorCode, cohort)
       .then((curr) => {
-        if (!cancelled) setCurriculum(curr);
+        if (!cancelled) {
+          setCurriculum(curr);
+          setGlobalError(null);
+        }
       })
-      .catch((err) => console.error('Curriculum load error:', err))
+      .catch((err) => {
+        console.error('Curriculum load error:', err);
+        if (!cancelled) {
+          setGlobalError(`Không thể tải CTĐT ngành ${majorCode} (${cohort}).`);
+        }
+      })
       .finally(() => {
         if (!cancelled) setLoadingCurr(false);
       });
@@ -151,7 +166,12 @@ export const App: React.FC = () => {
       .then((res) => {
         if (!cancelled) setDifficultyData(res);
       })
-      .catch((err) => console.error('Difficulty dashboard error:', err));
+      .catch((err) => {
+        console.error('Difficulty dashboard error:', err);
+        if (!cancelled) {
+          setGlobalError(`Lỗi phân tích độ khó ngành ${majorCode} (${cohort}).`);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -292,6 +312,20 @@ export const App: React.FC = () => {
 
       {/* Main Content */}
       <main className="flex-1">
+        {globalError && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+            <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs sm:text-sm font-semibold text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+              <span>{globalError}</span>
+              <button
+                type="button"
+                onClick={() => setGlobalError(null)}
+                className="text-xs underline cursor-pointer shrink-0"
+              >
+                Đóng
+              </button>
+            </div>
+          </div>
+        )}
         {activeView === 'ONBOARDING' && (
           <OnboardingPage
             majors={majors}
@@ -318,6 +352,7 @@ export const App: React.FC = () => {
             completedCourses={completedCourses}
             onChangeCompletedCourses={setCompletedCourses}
             difficultyOverrides={difficultyOverrides}
+            onRestoreOverrides={setDifficultyOverrides}
           />
         )}
       </main>

@@ -126,6 +126,9 @@ def test_honors_standing_tiers():
 
 
 def test_surplus_failed_elective_excluded_and_graduation_audit():
+    from backend.main import load_curriculum
+
+    curr = load_curriculum("7520201", "K2025")
     records = [
         StudentCourseRecord(course_code="EE3001", course_name="Elec 1", credits=3, score_10=8.8, is_elective=True),
         StudentCourseRecord(course_code="EE3002", course_name="Elec 2", credits=3, score_10=8.8, is_elective=True),
@@ -133,10 +136,17 @@ def test_surplus_failed_elective_excluded_and_graduation_audit():
         StudentCourseRecord(course_code="EE3004", course_name="Elec Failed", credits=3, score_10=2.0, is_elective=True),
         StudentCourseRecord(course_code="PE1003", course_name="Giáo dục thể chất 1", credits=1, score_10=8.0),
         StudentCourseRecord(course_code="MI1003", course_name="Giáo dục quốc phòng", credits=0, letter_grade="DT"),
+        StudentCourseRecord(course_code="EN1003", course_name="Con người và Môi trường", credits=3, score_10=8.5),
     ]
-    summary = calculate_gpa_summary(records, required_elective_credits=9, total_curriculum_gpa_credits=128)
-    assert summary.gpa_4 == 4.0
-    assert "EE3004" in summary.excluded_extra_elective_codes
+    summary = calculate_gpa_summary(records, curriculum=curr, required_elective_credits=9, total_curriculum_gpa_credits=128)
     assert summary.graduation_audit is not None
     assert summary.graduation_audit.pe_completed_count == 1
+    assert summary.graduation_audit.pe_required_count == 2
     assert summary.graduation_audit.gdqp_completed is True
+    # EN1003 (Con người và Môi trường) must NOT be counted as an English course
+    assert summary.graduation_audit.english_completed_count == 0
+    assert summary.graduation_audit.english_required_count == 4
+
+    summary_plain = calculate_gpa_summary(records[:6], required_elective_credits=9, total_curriculum_gpa_credits=128)
+    assert summary_plain.gpa_4 == 4.0
+    assert "EE3004" in summary_plain.excluded_extra_elective_codes

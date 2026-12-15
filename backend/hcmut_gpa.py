@@ -505,7 +505,7 @@ def compute_graduation_audit(
                 pe_count += 1
             if code_u.startswith(("MI", "QP", "GDQP")) or "quoc phong" in norm_name:
                 gdqp_done = True
-            if code_u.startswith(("LA", "EN")) or "anh van" in norm_name:
+            if code_u.startswith("LA") or "anh van" in norm_name:
                 eng_count += 1
         elif c.status in ("NORMAL", "FAIL_SPECIAL") and c.counts_for_gpa:
             failed_pending.append(c.course_code)
@@ -513,24 +513,16 @@ def compute_graduation_audit(
             if c.requires_min_c:
                 capstone_failed.append(c.course_code)
 
-    pe_req = (
-        sum(
-            1
-            for c in curriculum.courses
-            if c.course_code.upper().startswith(("PE", "GDTC"))
-        )
-        if curriculum
-        else 4
-    ) or 4
-    eng_req = (
-        sum(
+    # HCMUT requires 2 PE courses (Học phần 1 & 2) — the catalog lists ~28 sport options
+    pe_req = 2
+    if curriculum is not None:
+        eng_req = sum(
             1
             for c in curriculum.courses
             if c.course_code.upper().startswith("LA") and c.credits > 0
         )
-        if curriculum
-        else 4
-    ) or 4
+    else:
+        eng_req = 4
 
     warn_level = "NONE"
     warn_msg = "Tiến độ học vụ ổn định theo quy chế ĐHBK."

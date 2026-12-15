@@ -10,6 +10,8 @@ import {
   Lock,
   Download,
   FolderUp,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
 import {
   calculateLiveGpa,
@@ -35,6 +37,7 @@ interface GpaRoadmapDashboardProps {
   completedCourses: StudentCourseRecord[];
   onChangeCompletedCourses: (courses: StudentCourseRecord[]) => void;
   difficultyOverrides: Record<string, number>;
+  onRestoreOverrides?: (overrides: Record<string, number>) => void;
 }
 
 const LETTER_OPTIONS = [
@@ -62,6 +65,7 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
   completedCourses,
   onChangeCompletedCourses,
   difficultyOverrides,
+  onRestoreOverrides,
 }) => {
   const [gradeScaleMode, setGradeScaleMode] = useState<'SCALE_10' | 'LETTER'>('SCALE_10');
   const [isImportOpen, setIsImportOpen] = useState(false);
@@ -77,21 +81,62 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
   const [pinnedRetakes, setPinnedRetakes] = useState<string[]>([]);
   const [excludedRetakes, setExcludedRetakes] = useState<string[]>([]);
   const [roadmapResult, setRoadmapResult] = useState<RoadmapOptimizationResponse | null>(null);
+  const [isRoadmapStale, setIsRoadmapStale] = useState<boolean>(false);
   const [optimizationRunId, setOptimizationRunId] = useState<number>(0);
   const [optimizing, setOptimizing] = useState(false);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
 
-  // Reset roadmap & what-if pins cleanly when user switches major/cohort
+  // Restore studio preferences & reset stale roadmap cleanly when user switches major/cohort
   useEffect(() => {
     setRoadmapResult(null);
+    setIsRoadmapStale(false);
     setPinnedRetakes([]);
     setExcludedRetakes([]);
     setSelectedAddCode('');
-    if (curriculum?.program_type?.includes('Tiên tiến')) {
-      setTuitionPerCreditVnd(2600000);
-    } else {
-      setTuitionPerCreditVnd(980000);
+    setDashboardError(null);
+    if (!curriculum) return;
+
+    const studioKey = `hcmut_gpa_ai_v1_${curriculum.major_code}_${curriculum.cohort}_studio`;
+    try {
+      const raw = localStorage.getItem(studioKey);
+      if (raw) {
+        const s = JSON.parse(raw);
+        if (typeof s.targetGpa === 'number') setTargetGpa(Math.max(1.0, Math.min(4.0, s.targetGpa)));
+        if (typeof s.maxRetakeCourses === 'number') setMaxRetakeCourses(s.maxRetakeCourses);
+        if (typeof s.maxCreditsPerSemester === 'number') setMaxCreditsPerSemester(s.maxCreditsPerSemester);
+        if (typeof s.tuitionPerCreditVnd === 'number') setTuitionPerCreditVnd(s.tuitionPerCreditVnd);
+        if (s.preferenceMode) setPreferenceMode(s.preferenceMode);
+        return;
+      }
+    } catch {
+      // Fallback to curriculum defaults
     }
+    setTargetGpa(3.6);
+    setMaxRetakeCourses(3);
+    setMaxCreditsPerSemester(18);
+    setPreferenceMode('BALANCED');
+    setTuitionPerCreditVnd(curriculum.program_type?.includes('Tiên tiến') ? 2600000 : 980000);
   }, [curriculum?.major_code, curriculum?.cohort, curriculum?.program_type]);
+
+  // Persist Studio preferences per profile
+  useEffect(() => {
+    if (!curriculum) return;
+    const studioKey = `hcmut_gpa_ai_v1_${curriculum.major_code}_${curriculum.cohort}_studio`;
+    try {
+      localStorage.setItem(
+        studioKey,
+        JSON.stringify({
+          targetGpa,
+          maxRetakeCourses,
+          maxCreditsPerSemester,
+          tuitionPerCreditVnd,
+          preferenceMode,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [curriculum?.major_code, curriculum?.cohort, targetGpa, maxRetakeCourses, maxCreditsPerSemester, tuitionPerCreditVnd, preferenceMode]);
 
   // Live GPA calculation whenever completedCourses or curriculum changes
   useEffect(() => {
@@ -99,9 +144,17 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
     let cancelled = false;
     calculateLiveGpa(curriculum.major_code, curriculum.cohort, completedCourses)
       .then((res) => {
-        if (!cancelled) setGpaSummary(res);
+        if (!cancelled) {
+          setGpaSummary(res);
+          setDashboardError(null);
+        }
       })
-      .catch((err) => console.error('GPA calculation error:', err));
+      .catch((err) => {
+        console.error('GPA calculation error:', err);
+        if (!cancelled) {
+          setDashboardError('Không thể tính GPA trực tuyến từ máy chủ. Vui lòng thử lại.');
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -117,6 +170,7 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
   ) => {
     if (!curriculum) return;
     setOptimizing(true);
+    setDashboardError(null);
     try {
       const res = await optimizeRoadmap({
         major_code: curriculum.major_code,
@@ -132,11 +186,17 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
         user_difficulty_overrides: difficultyOverrides,
       });
       setRoadmapResult(res);
+      setIsRoadmapStale(false);
       if (!isWhatIfUpdate) {
         setOptimizationRunId((n) => n + 1);
       }
     } catch (err) {
       console.error('Roadmap optimization error:', err);
+      setDashboardError(
+        err instanceof Error
+          ? `Lỗi tối ưu lộ trình MILP: ${err.message}`
+          : 'Không thể chạy bộ tối ưu lộ trình MILP. Vui lòng kiểm tra dữ liệu đầu vào.'
+      );
     } finally {
       setOptimizing(false);
     }
@@ -201,6 +261,7 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
           : c
       )
     );
+    if (roadmapResult) setIsRoadmapStale(true);
   };
 
   const handleLetterChange = (code: string, letter: string) => {
@@ -226,10 +287,15 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
           : c
       )
     );
+    if (roadmapResult) setIsRoadmapStale(true);
   };
 
   const handleDeleteCourse = (code: string) => {
-    onChangeCompletedCourses(completedCourses.filter((c) => c.course_code !== code));
+    const up = code.toUpperCase();
+    onChangeCompletedCourses(completedCourses.filter((c) => c.course_code.toUpperCase() !== up));
+    setPinnedRetakes((prev) => prev.filter((x) => x !== up));
+    setExcludedRetakes((prev) => prev.filter((x) => x !== up));
+    if (roadmapResult) setIsRoadmapStale(true);
   };
 
   const handleAddManualCourse = () => {
@@ -257,6 +323,7 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
     };
     onChangeCompletedCourses([...completedCourses, newRec]);
     setSelectedAddCode('');
+    if (roadmapResult) setIsRoadmapStale(true);
   };
 
   const handleImportBackupJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -266,15 +333,40 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result || '{}'));
-        if (Array.isArray(parsed.completed_courses)) {
-          onChangeCompletedCourses(parsed.completed_courses);
-          if (typeof parsed.target_gpa === 'number') {
-            setTargetGpa(Math.max(1.0, Math.min(4.0, parsed.target_gpa)));
-          }
-          setRoadmapResult(null);
+        if (!Array.isArray(parsed.completed_courses)) {
+          setDashboardError('File JSON sao lưu không đúng định dạng bảng điểm BK-GPA.');
+          return;
         }
+        if (
+          curriculum &&
+          parsed.major_code &&
+          String(parsed.major_code).toUpperCase() !== curriculum.major_code.toUpperCase()
+        ) {
+          setDashboardError(
+            `Lưu ý: File sao lưu thuộc ngành ${parsed.major_code}, có thể chứa môn khác với ngành hiện tại (${curriculum.major_code}).`
+          );
+        } else {
+          setDashboardError(null);
+        }
+        onChangeCompletedCourses(parsed.completed_courses);
+        if (typeof parsed.target_gpa === 'number') {
+          setTargetGpa(Math.max(1.0, Math.min(4.0, parsed.target_gpa)));
+        }
+        if (
+          onRestoreOverrides &&
+          parsed.difficulty_overrides &&
+          typeof parsed.difficulty_overrides === 'object' &&
+          !Array.isArray(parsed.difficulty_overrides)
+        ) {
+          onRestoreOverrides(parsed.difficulty_overrides);
+        }
+        setRoadmapResult(null);
+        setIsRoadmapStale(false);
+        setPinnedRetakes([]);
+        setExcludedRetakes([]);
       } catch (err) {
         console.error('Invalid backup JSON:', err);
+        setDashboardError('Không thể đọc file JSON sao lưu (file bị hỏng hoặc sai cú pháp).');
       }
     };
     reader.readAsText(file);
@@ -405,6 +497,9 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
               onClick={() => {
                 onChangeCompletedCourses([]);
                 setRoadmapResult(null);
+                setIsRoadmapStale(false);
+                setPinnedRetakes([]);
+                setExcludedRetakes([]);
               }}
               className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-slate-800 cursor-pointer"
             >
@@ -414,6 +509,22 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
           )}
         </div>
       </div>
+
+      {dashboardError && (
+        <div
+          className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs sm:text-sm font-semibold text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2"
+          data-testid="gpa-dashboard-error"
+        >
+          <span>{dashboardError}</span>
+          <button
+            type="button"
+            onClick={() => setDashboardError(null)}
+            className="text-xs underline cursor-pointer shrink-0"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
 
       {/* Live Sticky KPI Summary Bar */}
       <div
@@ -703,6 +814,29 @@ export const GpaRoadmapDashboard: React.FC<GpaRoadmapDashboardProps> = ({
         onOptimize={() => runOptimization()}
         optimizing={optimizing}
       />
+
+      {isRoadmapStale && roadmapResult && (
+        <div
+          className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm"
+          data-testid="roadmap-stale-banner"
+        >
+          <div className="flex items-center gap-2 font-semibold text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              Bảng điểm vừa được chỉnh sửa — lộ trình bên dưới đang tính theo dữ liệu trước đó.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => runOptimization()}
+            disabled={optimizing}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#034EA2] text-white text-xs font-bold hover:bg-[#023e82] cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${optimizing ? 'animate-spin' : ''}`} />
+            Tối ưu lại ngay
+          </button>
+        </div>
+      )}
 
       <RoadmapComparisonPanel
         result={roadmapResult}

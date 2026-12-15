@@ -309,7 +309,7 @@ def build_sample_mybk_transcript_text(curriculum: CurriculumSchema) -> str:
     return "\n".join(lines)
 
 
-@app.get("/api/health")
+@app.api_route("/api/health", methods=["GET", "HEAD"])
 def health_check() -> dict[str, Any]:
     majors = list_all_majors()
     return {
@@ -446,7 +446,7 @@ if FRONTEND_DIST.exists() and (FRONTEND_DIST / "index.html").exists():
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
-    @app.get("/{full_path:path}", include_in_schema=False)
+    @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     def serve_spa(full_path: str) -> FileResponse:
         candidate = FRONTEND_DIST / full_path
         if full_path and candidate.exists() and candidate.is_file():
